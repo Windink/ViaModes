@@ -69,7 +69,12 @@ function vvEpTemplate(u) {
             segs[i] = seg.replace(/\d+/g, '#');
         }
     }
-    var path = segs.join('/');
+    return vvEpJoinKeys(segs.join('/'), s, q);
+}
+
+// query 只留键名：token / 时间戳 / 签名这类值每次请求都不同，
+// 留着会把同一集拆成两个模板。两套模板（ID 模板 / 数字模板）共用这一段。
+function vvEpJoinKeys(path, s, q) {
     if (q < 0) return path;
     var keys = [];
     var parts = s.slice(q + 1).split('&');
@@ -78,6 +83,22 @@ function vvEpTemplate(u) {
         if (k && keys.indexOf(k) < 0) keys.push(k);
     }
     return path + '?' + keys.sort().join('&');
+}
+
+// 数字模板：每个路径段里的数字一律换 #，不按长短区分。
+// vvEpTemplate 把「长混合段」整体当一条 ID，是为了不把央视网那种随机 VID 拆成 31 个模板；
+// 代价是 ep1.mp4 / ep10.mp4（seg1.ts / seg10.ts 同理）会被劈成两组：1-9 一组、10 集起另一组，
+// 12 集剧于是只剩 1-9 集，第 9 集起「下一集」直接消失。
+// 所以每个候选同时算两套模板，各自分组后取分高的那组：
+// 随机 VID 靠 ID 模板聚拢，连续编号靠数字模板聚拢，两种站点都不吃亏。
+function vvEpTemplateNum(u) {
+    var s = String(u || '').split('#')[0];
+    var q = s.indexOf('?');
+    var segs = (q >= 0 ? s.slice(0, q) : s).split('/');
+    for (var i = 0; i < segs.length; i++) {
+        if (segs[i]) segs[i] = segs[i].replace(/\d+/g, '#');
+    }
+    return vvEpJoinKeys(segs.join('/'), s, q);
 }
 
 function vvEpSameHost(u) {
@@ -93,31 +114,39 @@ function vvEpAbs(raw) {
 
 // 从一组候选里挑「最像选集」的一组：成员数最多，当前页所在模板加权。
 // 同集数只保留第一条（站点常给同一集配多个线路/清晰度链接）。
-function vvEpPickGroup(cands, curTemplate) {
-    var groups = {}, order = [];
-    for (var i = 0; i < cands.length; i++) {
-        var t = cands[i].template;
-        if (!t) continue;
-        if (!groups[t]) { groups[t] = []; order.push(t); }
-        groups[t].push(cands[i]);
-    }
-    var best = null, bestScore = 0;
-    for (var j = 0; j < order.length; j++) {
-        var t2 = order[j];
-        var arr = groups[t2];
-        if (arr.length < 2) continue;
-        var seen = {}, list = [];
-        for (var k = 0; k < arr.length; k++) {
-            var num = arr[k].num;
-            if (seen[num]) continue;
-            seen[num] = 1;
-            list.push(arr[k]);
+// curTems 传 { template, tplNum }：两套模板各自分组、去重、算分，取分高的那一组，
+// 得分相同（都是同一批成员）时先算的那套优先，顺序固定便于复现。
+function vvEpPickGroup(cands, curTems) {
+    var KEYS = ['template', 'tplNum'];
+    var best = [], bestScore = 0;
+    for (var m = 0; m < KEYS.length; m++) {
+        var key = KEYS[m];
+        var curT = curTems ? curTems[key] : '';
+        var groups = {}, order = [];
+        for (var i = 0; i < cands.length; i++) {
+            var t = cands[i][key];
+            if (!t) continue;
+            if (!groups[t]) { groups[t] = []; order.push(t); }
+            groups[t].push(cands[i]);
         }
-        if (list.length < 2) continue;
-        var score = list.length * 2 + (t2 === curTemplate ? 60 : 0);
-        if (score > bestScore) { bestScore = score; best = list; }
+        for (var j = 0; j < order.length; j++) {
+            var t2 = order[j];
+            var arr = groups[t2];
+            if (arr.length < 2) continue;
+            var seen = {}, list = [];
+            for (var k = 0; k < arr.length; k++) {
+                var num = arr[k].num;
+                if (seen[num]) continue;
+                seen[num] = 1;
+                list.push(arr[k]);
+            }
+            // 去重后不足 2 集就不是选集（同一集的多条线路 / 清晰度链接会在这里被刷掉）
+            if (list.length < 2) continue;
+            var score = list.length * 2 + (t2 === curT ? 60 : 0);
+            if (score > bestScore) { bestScore = score; best = list; }
+        }
     }
-    if (!best) return [];
+    if (!best.length) return [];
     best.sort(function (a, b) { return a.num - b.num; });
     return best.slice(0, VV_EP_MAX_CELLS);
 }
@@ -139,7 +168,7 @@ function vvEpCollectLinks() {
         if (!full || !vvEpSameHost(full)) continue;   // 外域推荐位不进选集
         out.push({
             kind: 'page', num: num, label: String(num), href: full,
-            template: vvEpTemplate(full), el: a, title: txt.slice(0, 30)
+            template: vvEpTemplate(full), tplNum: vvEpTemplateNum(full), el: a, title: txt.slice(0, 30)
         });
     }
     return out;
@@ -183,73 +212,135 @@ function vvEpCollectEls() {
         out.push({
             kind: href ? 'page' : 'el', num: num, label: String(num),
             href: href || '', template: href ? vvEpTemplate(href) : group,
+            tplNum: href ? vvEpTemplateNum(href) : group,
             el: el, title: txt.slice(0, 30)
         });
     }
     return out;
 }
 
-// 媒体直链的集号只从「文件名主干」最后一段数字里取，不能用 vvNumInfo：
+// 媒体直链的集号只从地址里「像集号的那个位置」取，不能用 vvNumInfo：
 // 后者取的是 URL 里最后一个数字，对 ep1.mp4 / ep2.mp4 一律读成 4（扩展名 mp4），
 // 三条不同集会被去重成一条，选集组直接消失。
-// 文件名里没有数字时（?ep=3 / ?num=3 这类把集号放在查询串里的站点），只认明确叫
-// 集号的那几个键；再认不出来就返回 null —— **绝不能按到达顺序编号**：嗅探是异步的，
+//
+// 解析优先级（三档，vvEpBumpUrl 必须走同一套规则，两处保持同步）：
+//   ① 查询串里白名单键的纯数字值 —— search 与 hash 都看（?ep=3、#ep=3、#/play?ep=3）。
+//      白名单分两档：先认明确叫「集」的键（ep/eps/episode/num/ji/e），
+//      再退到 vid/id/play/p —— 大量站点把集号放在 ?vid=3 里，不认整组媒体选集就没了。
+//      值允许 1~4 位（含前导零），?ep=0003 也要认。
+//   ② 文件名主干里最后一段数字（ep10.mp4 → 10；扩展名里的 mp4 / m3u8 不算）。
+//   ③ 最后一个纯数字路径段（/v/3/seg.ts → 3）。
+// 三档都认不出就返回 null —— **绝不能按到达顺序编号**：嗅探是异步的，
 // 到达顺序和集号毫无关系，编出来的「下一集」是随机的一条。
-function vvEpMediaNum(u) {
-    var s = String(u || '').split('#')[0];
-    var path = s.split('?')[0];
-    var file = path.slice(path.lastIndexOf('/') + 1).replace(/\.[a-z0-9]{2,5}$/i, '');
-    var last = null, m, rx = /\d+/g;
-    while ((m = rx.exec(file)) !== null) last = m[0];
-    if (last === null) {
-        var q = s.indexOf('?');
-        if (q >= 0) {
-            var parts = s.slice(q + 1).split('&');
-            for (var i = 0; i < parts.length && i < 12; i++) {
-                var kv = parts[i].split('=');
-                if (!/^(?:ep|eps|episode|num|play|ji|p)$/i.test(kv[0] || '')) continue;
-                var v = kv[1] || '';
-                try { v = decodeURIComponent(v); } catch (e) {}
-                if (/^\d{1,3}$/.test(v)) { last = v; break; }
+// 集号上限 999（vvEpNumInCands 依赖这个上限把年份 / 码率数字挡在外面）。
+var VV_EP_QKEYS = [/^(?:ep|eps|episode|num|ji|e)$/i, /^(?:vid|id|play|p)$/i];
+
+// 定位集号那串数字在原串里的位置：{ num, len, pos, base }。
+// vvEpMediaNum 只读 num；vvEpBumpUrl 靠 pos/len 把同一处数字 +1 并保留零填充宽度。
+function vvEpNumLocate(u) {
+    var s = String(u || '');
+    var hit = null;
+    for (var t = 0; t < VV_EP_QKEYS.length && !hit; t++) hit = vvEpQueryNum(s, VV_EP_QKEYS[t]);
+    if (!hit) hit = vvEpFileNum(s);
+    if (!hit) hit = vvEpDirNum(s);
+    if (!hit) return null;
+    if (!(hit.num >= 0 && hit.num <= 999)) return null;
+    return hit;
+}
+
+// ① 扫 search 与 hash 两段。站点常把查询串塞进 hash（#/play?ep=3），
+// 所以 '?' 在 hash 段内同样是分隔符；只收纯数字值，pos 记的是值在原串里的偏移。
+function vvEpQueryNum(s, keyRx) {
+    var zones = [];
+    var qi = s.indexOf('?'), hi = s.indexOf('#');
+    if (qi >= 0) zones.push([qi + 1, hi > qi ? hi : s.length]);
+    if (hi >= 0) zones.push([hi + 1, s.length]);
+    for (var z = 0; z < zones.length; z++) {
+        var from = zones[z][0], to = zones[z][1];
+        var body = s.slice(from, to);
+        var start = 0;
+        for (var i = 0; i <= body.length; i++) {
+            if (i !== body.length && body[i] !== '&' && body[i] !== '?') continue;
+            var part = body.slice(start, i);
+            var eq = part.indexOf('=');
+            if (eq > 0 && keyRx.test(part.slice(0, eq))) {
+                var v = part.slice(eq + 1);
+                var dv = v;
+                try { dv = decodeURIComponent(v); } catch (e) {}
+                // 解码后长度变了就说明值被百分号编码过，pos/len 对不上，
+                // 宁可不认也不能让 vvEpBumpUrl 改错位置
+                if (/^\d{1,4}$/.test(dv) && dv.length === v.length) {
+                    return { num: parseInt(dv, 10), len: dv.length, pos: from + start + eq + 1, base: s };
+                }
             }
+            start = i + 1;
         }
     }
-    if (last === null) return null;
-    var n = parseInt(last, 10);
-    return (n >= 0 && n <= 999) ? n : null;
+    return null;
+}
+
+// ② 文件名主干里最后一段数字。扩展名（.mp4 / .m3u8 / .ts）里的数字必须排除，
+// 否则 ep1.mp4 会读成 4、x.m3u8 会读成 8。
+function vvEpFileNum(s) {
+    var cut = s.length;
+    var qi = s.indexOf('?'), hi = s.indexOf('#');
+    if (qi >= 0) cut = qi;
+    if (hi >= 0 && hi < cut) cut = hi;
+    var path = s.slice(0, cut);
+    var fileStart = path.lastIndexOf('/') + 1;
+    var file = path.slice(fileStart);
+    var ext = /\.[a-z0-9]{2,5}$/i.exec(file);
+    var stemEnd = ext ? ext.index : file.length;
+    var last = null, m, rx = /\d+/g;
+    while ((m = rx.exec(file)) !== null) {
+        if (m.index + m[0].length > stemEnd) break;
+        last = { num: parseInt(m[0], 10), len: m[0].length, pos: fileStart + m.index, base: s };
+    }
+    return last;
+}
+
+// ③ 最后一个纯数字路径段：集号放在目录里的站点（/v/3/seg.ts）只能靠这一档。
+function vvEpDirNum(s) {
+    var cut = s.length;
+    var qi = s.indexOf('?'), hi = s.indexOf('#');
+    if (qi >= 0) cut = qi;
+    if (hi >= 0 && hi < cut) cut = hi;
+    var segs = s.slice(0, cut).split('/');
+    var off = 0, hit = null;
+    for (var i = 0; i < segs.length; i++) {
+        if (/^\d{1,4}$/.test(segs[i])) hit = { num: parseInt(segs[i], 10), len: segs[i].length, pos: off, base: s };
+        off += segs[i].length + 1;
+    }
+    return hit;
+}
+
+function vvEpMediaNum(u) {
+    var hit = vvEpNumLocate(u);
+    return hit ? hit.num : null;
 }
 
 // 嗅探到的多条直链若呈「同模板不同数字」，本身就是一套选集，点它不用跳页。
 // 排除纯音频 / 音轨清单 / blob 死链，并把 720p、1080p 这类码率数字挡在外面。
+// 分组与页面链接走同一个 vvEpPickGroup：两套模板（ID / 数字）各算一遍取分高的那组，
+// 否则 ep1.mp4 与 ep10.mp4 会被劈成两组、只留下一半集号。
 function vvEpCollectMedia() {
-    var groups = {}, order = [];
+    var cands = [];
     for (var i = 0; i < VV.items.length; i++) {
         var it = VV.items[i];
         if (!it || !it.url || it.type === 'BLOB' || it.type === 'AUDIO') continue;
         if (it.type === 'HLS' && vvLooksLikeAudioHls(it.url)) continue;
         if (/\d{3,4}p(?:\.|_|\/|$)/i.test(it.url)) continue;
-        var t = vvEpTemplate(it.url);
-        if (!groups[t]) { groups[t] = []; order.push(t); }
-        groups[t].push(it);
+        var num = vvEpMediaNum(it.url);
+        // 认不出集号就整条不收。以前这里退回「i + 1」（到达顺序），嗅探是异步的，
+        // 排出来的集号和真实集号无关，「下一集」会指到随机一条上。
+        if (num === null || num < 0 || num > 999) continue;
+        cands.push({
+            kind: 'media', num: num, label: String(num), item: it, href: it.url,
+            template: vvEpTemplate(it.url), tplNum: vvEpTemplateNum(it.url)
+        });
     }
-    var best = [];
-    for (var j = 0; j < order.length; j++) {
-        var arr = groups[order[j]];
-        if (arr.length < 2) continue;
-        var seen = {}, list = [];
-        for (var k = 0; k < arr.length; k++) {
-            var num = vvEpMediaNum(arr[k].url);
-            // 认不出集号就整条不收。以前这里退回「k + 1」（到达顺序），嗅探是异步的，
-            // 排出来的集号和真实集号无关，「下一集」会指到随机一条上。
-            if (num === null || num < 0 || num > 999 || seen[num]) continue;
-            seen[num] = 1;
-            list.push({ kind: 'media', num: num, label: String(num), item: arr[k], href: arr[k].url });
-        }
-        if (list.length > best.length) best = list;
-    }
-    if (best.length < 2) return [];
-    best.sort(function (a, b) { return a.num - b.num; });
-    return best.slice(0, VV_EP_MAX_CELLS);
+    // 媒体组没有「当前页模板」可加权（当前页地址不是媒体地址），传 null 只按成员数取最大的一组
+    return vvEpPickGroup(cands, null);
 }
 
 // 站点给「当前集」加的选中态：优先信 DOM，比从 URL 里猜数字可靠。
@@ -338,16 +429,16 @@ function vvEpCurrent(page, media) {
 // 扫描结果缓存 800ms：菜单项要显示集数，紧跟着点开面板不该把 DOM 再遍历两遍。
 function vvEpisodesScan(force) {
     if (!force && VV._epCache && VV._epCache.data && Date.now() - VV._epCache.ts < 800) return VV._epCache.data;
-    var curTem = vvEpTemplate(location.href);
+    var curTems = { template: vvEpTemplate(location.href), tplNum: vvEpTemplateNum(location.href) };
     var links = vvEpCollectLinks();
     var els = vvEpCollectEls();
-    var page = vvEpPickGroup(links, curTem);
+    var page = vvEpPickGroup(links, curTems);
     // 链接组已经能认出选集时，不再混入 JS 元素组，避免同一集出现两格
-    if (!page.length) page = vvEpPickGroup(els, curTem);
+    if (!page.length) page = vvEpPickGroup(els, curTems);
     var media = vvEpCollectMedia();
     var data = {
         page: page, media: media, current: vvEpCurrent(page, media),
-        linkCands: links.length, elCands: els.length, curTemplate: curTem
+        linkCands: links.length, elCands: els.length, curTemplate: curTems.template
     };
     VV._epCache = { ts: Date.now(), data: data };
     return data;
@@ -399,6 +490,9 @@ function vvEpisodesClose() {
         if (w) { w.classList.remove('open'); var g = w.querySelector('.vv-ep-grid'); if (g) g.innerHTML = ''; }
     } catch (e) {}
     VV._epOpen = false;
+    // 关播放器 / 关面板都意味着「这一轮切集不要了」：不收掉扫描窗，
+    // 定时器会在 3.6s 后自己把播放器弹回来
+    try { vvEpGoAbort(); } catch (eA) {}
     try { if (ROOT) ROOT.classList.remove('ep-open'); } catch (e2) {}
     // 挑完集把控制栏重新点亮并重新计时，否则用户会觉得「点一下界面全没了」
     try { if (VV.playerActive) vvShowCS(); } catch (e3) {}
@@ -506,6 +600,17 @@ function vvEpisodesOpen() {
     try { if (VV.playerActive) vvShowCS(); } catch (e2) {}
 }
 
+// 中止挂起的「原地切集」扫描窗：清定时器 + 关嗅探窗口 + 世代 +1。
+// 定时器以前是 vvEpGoElement 的局部变量：窗口开着的时候用户关掉播放器，它照跑，
+// 末尾无条件 openPlayer 把播放器自己弹回来；连点几个集时多个定时器叠加，
+// 先结束的那个 vvSniffBoost(false) 还会把别人的嗅探窗口关掉。
+// 句柄挂到 VV._epGoTimer，openPlayer / closePlayer / 关选集面板都会调它。
+function vvEpGoAbort() {
+    try { if (VV._epGoTimer) { clearInterval(VV._epGoTimer); VV._epGoTimer = null; } } catch (e) {}
+    try { vvSniffBoost(false); } catch (e2) {}
+    VV._epGoGen = (VV._epGoGen || 0) + 1;
+}
+
 // 原地切集：站点用 JS 切集（点一下元素），或只换 URL 锚点（hashchange）。
 // 两者都不会整页刷新，只能靠重新嗅探拿到新一集的视频地址。
 //
@@ -514,8 +619,13 @@ function vvEpisodesOpen() {
 // 以前只等 1.5s 扫一次，且 MO / 资源计时在播放态全停，XHR 拉出来的 m3u8 根本扫不到，
 // 真机表现就是「页面没吐出新的视频地址」。
 function vvEpGoElement(ep, hashUrl) {
-    var before = [];
-    for (var i = 0; i < VV.items.length; i++) before.push(VV.items[i].url);
+    // 连点多个集：先把上一轮挂着的窗口收掉，否则两轮定时器叠加，
+    // 先结束的那轮会把后一轮的嗅探窗口关掉
+    vvEpGoAbort();
+    var gen = VV._epGoGen;
+    // 进入时播放器是不是开着的。「只换锚点」的选集会先关播放器再交给站点切集，
+    // 那种情况要等它切完再开；只有「进来时开着、现在没了」才是用户自己关掉了。
+    var wasActive = !!VV.playerActive;
     if (VV.cfg.epAutoPlay) vvSet('autoNextLast', { ts: Date.now(), why: 'ep', num: ep.num });
     if (hashUrl) {
         try { location.href = hashUrl; } catch (e) {}
@@ -525,26 +635,46 @@ function vvEpGoElement(ep, hashUrl) {
     vvToast('已切到第 ' + ep.num + ' 集，正在找新的视频地址…', true);
     try { vvSniffBoost(true); } catch (eB) {}
     var tries = 0;
-    var timer = setInterval(function () {
+    // 句柄同时留在局部：回调里只清自己这一把，绝不能 clearInterval(VV._epGoTimer)——
+    // 万一旧窗口的回调晚到一步，那时 VV._epGoTimer 已经是新窗口的定时器了
+    var timer = VV._epGoTimer = setInterval(function () {
+        // 世代变了（又点了一集 / openPlayer / closePlayer 调过 vvEpGoAbort），
+        // 或用户在窗口里把播放器关掉了：这一轮作废，绝不能再 openPlayer 把播放器弹回来
+        if (gen !== VV._epGoGen || (wasActive && !VV.playerActive)) {
+            try { clearInterval(timer); } catch (eT0) {}
+            if (VV._epGoTimer === timer) VV._epGoTimer = null;
+            return;
+        }
         tries++;
         try { vvScanDOM(); vvScanPerf(); } catch (e1) {}
-        var cand = null;
+        // 候选判据不能是「URL 不在切集前的快照里」：站点预载了全部集地址、
+        // 或 A→B→A 回看上一集时，页面根本吐不出「新」地址，恒报「没吐出新的视频地址」。
+        // 真正的要求只有一条：不能是当前正在播的那条。
+        var curUrl = (VV.active && VV.active.url) || '';
+        var pick = null, loose = null;
         for (var j = 0; j < VV.items.length; j++) {
             var it = VV.items[j];
-            if (!it || it.type === 'BLOB' || it.type === 'AUDIO') continue;
+            if (!it || !it.url) continue;
+            if (it.type === 'BLOB' || it.type === 'AUDIO') continue;
             if (it.type === 'HLS' && vvLooksLikeAudioHls(it.url)) continue;
-            if (before.indexOf(it.url) >= 0) continue;
-            cand = it; break;
+            if (it.url === curUrl) continue;
+            // 集号对得上就是这一集，站点换片再慢也可以立刻采用
+            if (vvEpMediaNum(it.url) === ep.num) { pick = it; break; }
+            if (!loose) loose = it;
         }
-        if (!cand && tries < 4) return;      // 再等一轮（合计约 3.6s）
+        // 认不出集号时不能抢第一条：第一轮扫到的往往是广告 / 预览 mp4（rank 0 优先于 HLS），
+        // 至少跑满 2 轮等正片地址到齐再采用
+        if (!pick && tries >= 2) pick = loose;
+        if (!pick && tries < 4) return;      // 再等一轮（合计约 3.6s）
         try { clearInterval(timer); } catch (eT) {}
+        if (VV._epGoTimer === timer) VV._epGoTimer = null;
         try { vvSniffBoost(false); } catch (eB2) {}
         // 没跳页的话，这条续播标记不能留着，否则下次刷新页面会莫名自动播
         try { vvDel('autoNextLast'); } catch (e2) {}
-        if (!cand) { vvToast('页面没吐出新的视频地址，可点「刷新」再扫一次', true); return; }
+        if (!pick) { vvToast('页面没吐出新的视频地址，可点「刷新」再扫一次', true); return; }
         // 集号跟着 openPlayer 一起带过去：标题栏和选集高亮都靠它，
         // 这里再单独 vvSetTitle 会把 vvPageTitle 的转义再过一遍
-        try { openPlayer(cand, { epNum: ep.num }); } catch (e3) {}
+        try { openPlayer(pick, { epNum: ep.num }); } catch (e3) {}
     }, 900);
 }
 

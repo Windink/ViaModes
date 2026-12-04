@@ -1637,12 +1637,25 @@ function wdogVid(rs, ns) {
     eq('总上限 120s：强证据也不再续命', (T.VV._startWdogExtend || 0) - extCap, 0);
     T.disarmWdog();
 
-    // 源站明说 403：不是"慢"，立刻判死，有数据也不再等
-    T.setActive({ item: { type: 'MP4' }, _netAt: Date.now(), _lastHttpCode: 403, _rescue: 0, _wdogT0: Date.now() });
+    // 近期 4xx + 没有字节到账 = 源站明说不行，不是"慢"，立刻判死。
+    // _lastHttpCode 是粘性值（成功后不清零），所以必须带时间戳、并再看流量证据：
+    // 起播时某个可选变体 / 加密 key 拿到 404、但分片还在正常到账，不能连坐判死。
+    // 403 已经是终态响应，`networkState=2`（还在向网络要数据）不符合实际，先复位。
+    wv.networkState = 0;
+    T.setActive({ item: { type: 'MP4' }, _netAt: 0, _loaded: 0, _lastHttpCode: 403, _lastHttpCodeAt: Date.now(), _rescue: 0, _wdogT0: Date.now() });
     const ext403 = T.VV._startWdogExtend || 0;
     T.armWdog(10);
     await sleep(60);
-    eq('HTTP 403：有字节也不续命', (T.VV._startWdogExtend || 0) - ext403, 0);
+    eq('HTTP 403 且没有字节：判死不续命', (T.VV._startWdogExtend || 0) - ext403, 0);
+    T.disarmWdog();
+
+    // 同样是 403，但只要还有字节到账就继续等：弱网下 hls.js 探测可选音轨 /
+    // 字幕拿到 4xx 是常态，旧逻辑把 flow 强制成 0，12s 就弹「这个视频源播不了」。
+    T.setActive({ item: { type: 'MP4' }, _netAt: Date.now(), _loaded: 0, _lastHttpCode: 403, _lastHttpCodeAt: Date.now(), _rescue: 0, _wdogT0: Date.now() });
+    const ext403flow = T.VV._startWdogExtend || 0;
+    T.armWdog(10);
+    await sleep(60);
+    eq('HTTP 403 但仍有字节到账：照常续命', (T.VV._startWdogExtend || 0) - ext403flow, 1);
     T.disarmWdog();
 
     // hls.js 自己按 TTFB 超时重试，一次卡顿就能刷出 3 次以上 NETWORK_ERROR，而请求

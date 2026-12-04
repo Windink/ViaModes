@@ -2,9 +2,11 @@
 //   node scripts/mumu-autonext.mjs
 // 场景与判据见 e2e/autonext-android.html 头注释：
 //   part1 开播放器 → findNext 查选集表 → 点第 2 集格子（vvEpGo 写 autoNextLast → 跳页）
-//   part2 无手势 consume 自动续播（选集跳页通道端到端）→ 播完 vvNavNext 连播跳页
-//   part3 无手势 consume 自动续播（连播通道端到端）→ 末集播完自动关播放器
-// 三段在同一轮 run 里自驱跳页，本脚本只拉起 part1、收上报、汇总。
+//   part2 无手势 consume 自动续播（选集跳页通道端到端）→ 开连播播到结束 →
+//         vvOnEnded 走 vvNextFromPage 在播放器内原地换到第 3 集（不跳页）→
+//         断言地址栏不变 / 片源换成第 3 集媒体 / VV._curEp = 3 / 末集无下一集 /
+//         播完自动关播放器
+// 两段在同一轮 run 里自驱，本脚本只拉起 part1、收上报、汇总。
 // 环境变量：ADB、SERIAL、PORT
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync, mkdirSync } from 'node:fs';
@@ -74,21 +76,22 @@ try {
     sh(['shell', `am start -n mark.via/.Shell -a android.intent.action.VIEW -d '${url}'`]);
     console.log('拉起 part1: ' + url);
 
-    // part1/2 靠页面自己跳页接力，只在 part3 的 done 收官；三段播放 + 跳页给足 150s
+    // part1 靠页面自己跳页接力，只在 part2 的 done 收官（part2 内部已包含原地换到第 3 集
+    // 与末集播完关播放器）；两段播放 + 跳页 + 取页给足 150s
     let rows = [], done = null, lastPart = 0;
     for (let i = 0; i < 500; i++) {
         await sleep(300);
         rows = readRows().filter((r) => r.run === pageTag);
         const boot = rows.filter((r) => r.tag === 'boot').map((r) => r.part);
         lastPart = boot.length ? Math.max(...boot) : lastPart;
-        done = rows.find((r) => r.tag === 'done' && r.part === 3);
+        done = rows.find((r) => r.tag === 'done' && r.part === 2);
         if (done) break;
     }
-    if (!done) console.log('!! 150 秒内没等到 part3 done，只输出已收到的断言（最后到 part' + lastPart + '）');
+    if (!done) console.log('!! 150 秒内没等到 part2 done，只输出已收到的断言（最后到 part' + lastPart + '）');
 
     const env = rows.find((r) => r.tag === 'boot') || {};
     console.log('\n=== 环境 ===');
-    console.log('流程: part1 → part2 → part3，本轮标识 ' + pageTag);
+    console.log('流程: part1 → part2（part2 内原地换集到第 3 集，不跳页），本轮标识 ' + pageTag);
 
     for (const r of rows.filter((r) => r.tag === 'diag')) {
         console.log('diag(p' + r.part + '): ' + r.phase + (r.msg ? ' ' + r.msg : ''));

@@ -533,14 +533,28 @@ function vvOnEnded() {
             vvToast('连播下一集...');
             var nx = VV.active.nextItem;
             var nxNum = (VV.active.nextEp && VV.active.nextEp.num >= 0) ? VV.active.nextEp.num : -1;
+            // 闭包抓这一集的 VV.active：这 600ms 里用户可能已经换了集 / 关了播放器，
+            // 只查 playerActive 会把旧那一集的地址播到新那一集上
+            var act = VV.active;
             setTimeout(function () {
+                if (VV.active !== act) return;
+                if (VV.active && VV.active._nextBusy) return;   // 取页途中，别叠一次换源
                 // 集号一起带过去：标题栏和选集高亮靠它，不带就会退回文件名
                 if (VV.playerActive) vvNextPlay(nx, nxNum, '');
             }, 600);
             return;
         }
+        // 跨页选集也必须留在播放器里换集：以前走 vvNavNext() → location.href，
+        // 整个站点重新加载一遍（广告、首屏脚本、播放器重建），违反「下一集不跳页」这条红线。
+        // vvNextFromPage 已经覆盖同文档 hash / JS 切集元素 / 跨页取页三条路。
         if (VV.cfg.autoplayNext && VV.active && VV.active.nextPage) {
-            vvNavNext();
+            vvNextFromPage(VV.active.nextPage, VV.active.nextEp);
+            return;
+        }
+        // 站点用 JS 原地切集、元素上没有可跳地址：连播也要自动接上，
+        // 否则这类站点开了连播播完就停在片尾
+        if (VV.cfg.autoplayNext && VV.active && VV.active.nextEp && VV.active.nextEp.kind === 'el') {
+            vvEpGoElement(VV.active.nextEp, null);
             return;
         }
         vvToast('播放结束');
@@ -581,6 +595,38 @@ function vvBumpNum(info, add) {
         return info.base.slice(0, info.pos) + s + info.base.slice(info.pos + info.len);
     } catch (e) {}
     return null;
+}
+
+// 媒体直链的「下一集」地址：把集号那处数字 +add，保留原来的零填充宽度。
+// 必须走 vvEpNumLocate（和 vvEpMediaNum 同一套三档规则），不能用 vvNumInfo：
+// 后者取 path 里最后一段数字，ep1.mp4 读成 4（来自 mp4）、x.m3u8 读成 8，
+// 于是去探测 ep1.mp5 / x.m3u9 —— 必然 404，按钮被白白收起。
+// 认不出集号就返回 null：宁可没有下一集，也不能指到一条不存在的地址上。
+function vvEpBumpUrl(url, add) {
+    try {
+        var hit = vvEpNumLocate(url);
+        if (!hit) return null;
+        var n = hit.num + add;
+        if (!(n >= 0)) return null;
+        var s = String(n);
+        while (s.length < hit.len) s = '0' + s;
+        return hit.base.slice(0, hit.pos) + s + hit.base.slice(hit.pos + hit.len);
+    } catch (e) {}
+    return null;
+}
+
+// 选集表里「当前集的下一集」：首选当前集 + 1；缺号时（第 3 集被下架、只有 1/2/4/5）
+// 退一步取「比当前集大的最小集号」，那才是用户想接着看的那一集。
+// 认不出当前集（cur < 0）时不猜，否则会跳到第 1 集。
+function vvEpPickNext(list, cur) {
+    if (!list || !list.length || !(cur >= 0)) return null;
+    for (var i = 0; i < list.length; i++) if (list[i].num === cur + 1) return list[i];
+    var nx = null;
+    for (var j = 0; j < list.length; j++) {
+        var n = list[j].num;
+        if (n > cur && (!nx || n < nx.num)) nx = list[j];
+    }
+    return nx;
 }
 
 function vvTemplize(u) {
@@ -632,65 +678,57 @@ function vvFindNext() {
         var curO = (VV._curEp && VV._curEp.num >= 0) ? VV._curEp.num : -1;
         try { eps = vvEpisodesScan(curO >= 0); } catch (eE) { eps = null; }
         if (eps && (eps.current || curO >= 0)) {
-            var epList = null, epCur = -1;
             // 当前集以播放器实际在播的那一集为准：URL / DOM 选中态都还停在原来那一集
-            if (curO >= 0 && eps.page.length) {
-                epList = eps.page;
-                var hitP = vvEpNumInCands(curO, eps.page);
-                epCur = hitP >= 0 ? hitP : curO;
-            } else if (curO >= 0 && eps.media.length) {
-                epList = eps.media;
-                var hitM = vvEpNumInCands(curO, eps.media);
-                epCur = hitM >= 0 ? hitM : curO;
-            } else if (eps.current && eps.current.page >= 0 && eps.page.length) {
-                epList = eps.page; epCur = eps.current.page;
-            } else if (eps.current && eps.current.media >= 0 && eps.media.length) {
-                epList = eps.media; epCur = eps.current.media;
-            }
-            if (epList) {
-                // 首选「当前集 + 1」；选集表缺号时（第 3 集被下架、只有 1/2/4/5）
-                // 退一步取「比当前集大的最小集号」，那才是用户想接着看的那一集。
-                // 认不出当前集（epCur < 0）时不猜，否则会跳到第 1 集。
-                var nxEp = null;
-                for (var ei = 0; ei < epList.length; ei++) {
-                    if (epList[ei].num === epCur + 1) { nxEp = epList[ei]; break; }
+            var epCur = -1;
+            if (curO >= 0) epCur = curO;
+            else if (eps.current && eps.current.page >= 0) epCur = eps.current.page;
+            else if (eps.current && eps.current.media >= 0) epCur = eps.current.media;
+            if (epCur >= 0 && (eps.page.length || eps.media.length)) {
+                // media 优先于 page：直链换源不跳页、不用取回那一页 HTML，是三条路里最快的。
+                // 以前 page 恒优先，命中不到时也不回退 media，白白丢掉能原地换源的机会。
+                var nxM = vvEpPickNext(eps.media, epCur);
+                if (nxM && nxM.kind === 'media' && nxM.item) {
+                    VV.active.nextItem = { url: nxM.item.url, type: nxM.item.type, name: nxM.item.name };
+                    VV.active.nextEp = nxM;
+                    vvShowNext(true);
+                    return;
                 }
-                if (!nxEp && epCur >= 0) {
-                    for (var ej = 0; ej < epList.length; ej++) {
-                        var n2 = epList[ej].num;
-                        if (n2 > epCur && (!nxEp || n2 < nxEp.num)) nxEp = epList[ej];
-                    }
-                }
-                if (nxEp) {
-                    if (nxEp.kind === 'page' && nxEp.href) {
-                        VV.active.nextPage = nxEp.href;
-                        VV.active.nextEp = nxEp;
+                var nxP = vvEpPickNext(eps.page, epCur);
+                if (nxP) {
+                    if (nxP.kind === 'page' && nxP.href) {
+                        VV.active.nextPage = nxP.href;
+                        VV.active.nextEp = nxP;
                         vvShowNext(true);
                         return;
                     }
-                    if (nxEp.kind === 'media' && nxEp.item) {
-                        VV.active.nextItem = { url: nxEp.item.url, type: nxEp.item.type, name: nxEp.item.name };
-                        VV.active.nextEp = nxEp;
+                    if (nxP.kind === 'media' && nxP.item) {
+                        VV.active.nextItem = { url: nxP.item.url, type: nxP.item.type, name: nxP.item.name };
+                        VV.active.nextEp = nxP;
                         vvShowNext(true);
                         return;
                     }
                     // 站点用 JS 原地切集、没有可跳地址的元素：按钮照常显示，
                     // 点下去由 vvGoNext 替用户点那个元素再重新嗅探（见 vvNextFromPage 第 2 条）
-                    if (nxEp.kind === 'el') {
-                        VV.active.nextEp = nxEp;
+                    if (nxP.kind === 'el') {
+                        VV.active.nextEp = nxP;
                         vvShowNext(true);
                         return;
                     }
                 }
+                // 选集表可信地认出了当前集，表里却没有更大的集号：末集 / 只有一集 / 缺号到顶。
+                // 这时必须直接收手 —— 再往下走「媒体数字 +1」「页面链接 ±1」那些兜底，
+                // 只会在末集上挑出上一集，或者去探测一条不存在的地址，按钮闪一下又收起。
+                return;
             }
         }
         var item = VV.active.item;
         var cands = [];
-        var mi = vvNumInfo(item.url);
-        if (mi && parseInt(mi.num, 10) > 0 && mi.num < 900) {
+        // 媒体兜底：先按同一套三档规则认集号，认不出就不猜（不产生 media 候选）
+        var mNum = (item && item.url) ? vvEpMediaNum(item.url) : null;
+        if (mNum !== null && mNum > 0 && mNum < 900) {
             for (var k = 1; k <= 2; k++) {
-                var nu = vvBumpNum(mi, k);
-                if (nu) cands.push({ url: nu, via: 'media', num: mi.num + k });
+                var nu = vvEpBumpUrl(item.url, k);
+                if (nu) cands.push({ url: nu, via: 'media', num: mNum + k });
             }
         }
         try {
@@ -705,7 +743,8 @@ function vvFindNext() {
                     var full;
                     try { full = new URL(l, location.href).href; } catch (e2) {}
                     var li = full ? vvNumInfo(full) : null;
-                    if (li && Math.abs(li.num - pi.num) === 1 && vvTemplize(full.split('#')[0]) === pageTem) {
+                    // 必须判方向：只写「差 1」的话，末集会挑出上一集
+                    if (li && li.num === pi.num + 1 && vvTemplize(full.split('#')[0]) === pageTem) {
                         cands.push({ url: full, via: 'page', num: li.num, el: links[i] });
                         break;
                     }
@@ -713,25 +752,33 @@ function vvFindNext() {
             }
         } catch (e3) {}
         if (!cands.length) return;
-        var cand = cands[0];
-        if (cand.via === 'page') {
-            VV.active.nextPage = cand.url;
-            VV.active.nextEp = { kind: 'page', num: cand.num, label: '', href: cand.url, el: cand.el || null };
-            vvShowNext(true);
-            return;
-        }
-        vvProbeUrl(cand.url, VV.active.item.type === 'HLS', function (ok) {
+        // 候选按优先级逐个试到成功为止：以前只试 cands[0]，cands[1] / [2] 是死代码，
+        // 第一条探测失败按钮就收起来了。page 候选不需要探测，命中即写 nextPage。
+        var tryCand = function (idx) {
             if (run !== VV._nextRun || !VV.active) return;   // 换过集了，这次结果作废
-            if (ok) {
-                VV.active.nextItem = { url: cand.url, type: VV.active.item.type, name: VV.active.item.name };
-                VV.active.nextEp = { kind: 'media', num: cand.num, label: '', href: cand.url };
+            if (idx >= cands.length) return;                // 全部失败：保持按钮收起
+            var cand = cands[idx];
+            if (cand.via === 'page') {
+                VV.active.nextPage = cand.url;
+                VV.active.nextEp = { kind: 'page', num: cand.num, label: '', href: cand.url, el: cand.el || null };
                 vvShowNext(true);
-            } else {
+                return;
+            }
+            vvProbeUrl(cand.url, VV.active.item.type === 'HLS', function (ok) {
+                if (run !== VV._nextRun || !VV.active) return;
+                if (ok) {
+                    VV.active.nextItem = { url: cand.url, type: VV.active.item.type, name: VV.active.item.name };
+                    VV.active.nextEp = { kind: 'media', num: cand.num, label: '', href: cand.url };
+                    vvShowNext(true);
+                    return;
+                }
                 // 探测失败：按钮必须收起来。开头已经收过一次，但探测是异步的，
                 // 这期间若用户又换了一次源，vvFindNext 可能已经重跑过并显示了按钮
                 try { if (!VV.active.nextItem && !VV.active.nextPage) vvShowNext(false); } catch (eP) {}
-            }
-        });
+                tryCand(idx + 1);
+            });
+        };
+        tryCand(0);
     } catch (e) {}
 }
 
@@ -781,6 +828,7 @@ function vvGoNext() {
 // 标题不传「第N集」这种格子文本：拼起来会变成「第 6 集 · 第6集」。
 function vvNextPlay(item, num, title) {
     try {
+        vvNextDiag('nextPlay', (item && item.url) || '');
         var n = (num >= 0) ? num : -1;
         if (n < 0) { var mn = vvEpMediaNum(item && item.url); n = (mn === null || mn === undefined) ? -1 : mn; }
         openPlayer(item, { epNum: n >= 0 ? n : 0, epTitle: title || '' });
@@ -788,8 +836,19 @@ function vvNextPlay(item, num, title) {
     } catch (e) {}
 }
 
+// 跨页取页的失败点很多（取页 / 解析 / 探测 / 换源），只给一条 toast 事后没法定位。
+// 在 VV 上留一条滚动诊断（不参与业务），测试台把它一起上报。
+function vvNextDiag(step, detail) {
+    try {
+        var a = (VV._nextDiag = VV._nextDiag || []);
+        a.push({ step: step, detail: String(detail === undefined || detail === null ? '' : detail), t: Date.now() });
+        if (a.length > 20) a.shift();
+    } catch (e) {}
+}
+
 function vvNextFromPage(url, ep) {
     try {
+        vvNextDiag('fromPage', url);
         var here = location.href.split('#')[0];
         var goBase = String(url).split('#')[0];
         // 1) 同文档选集（#ep=6 / #/play/6）：站点自己会换片，只要把地址交过去，
@@ -804,13 +863,18 @@ function vvNextFromPage(url, ep) {
         }
         VV.active._nextBusy = true;
         vvToast('正在取下一集…');
+        // 取页最长 15s。这期间用户可能已经换集或关掉播放器，
+        // 只查 !VV.active 会把旧那一集的结果写到新那一集的 VV.active 上
+        var act = VV.active;
         vvFetchNextMedia(url, function (hit, info) {
-            try { if (VV.active) VV.active._nextBusy = false; } catch (e0) {}
-            if (!VV.active) return;   // 取页途中被关掉了
+            try { act._nextBusy = false; } catch (e0) {}
+            if (VV.active !== act) return;   // 换过集了 / 取页途中被关掉了
             if (!hit) {
+                vvNextDiag('miss', (info && info.err) || 'no-media');
                 vvToast('没能取到下一集的视频地址，可在「选集」里换集', true);
                 return;
             }
+            vvNextDiag('hit', hit.url);
             var num = (ep && ep.num >= 0) ? ep.num : -1;
             var title = (info && info.title) || '';
             vvNextPlay({ url: hit.url, type: hit.type, name: title }, num, title);
@@ -829,6 +893,7 @@ function vvFetchNextMedia(pageUrl, cb) {
     function fin(hit, info) {
         if (done) return;
         done = true;
+        vvNextDiag('fetchFin', hit ? hit.url : ((info && info.err) || 'no-media'));
         try { clearTimeout(timer); } catch (e) {}
         try { cb(hit, info || {}); } catch (e2) {}
     }
@@ -836,8 +901,10 @@ function vvFetchNextMedia(pageUrl, cb) {
     timer = setTimeout(function () { fin(null, { err: 'timeout' }); }, 15000);
     vvHttpGet(pageUrl, function (html) {
         if (!html) { fin(null, { err: 'http' }); return; }
+        vvNextDiag('pageHtml', String(html).length);
         var info = vvNextPageInfo(html, pageUrl);
         var list = vvMediaFromHtml(html, pageUrl);
+        vvNextDiag('pageMedia', list.length);
         if (list.length) { vvProbeMediaList(list, 0, function (hit) { fin(hit, info); }); return; }
         var ifr = vvIframeFromHtml(html, pageUrl);
         if (!ifr) { fin(null, info); return; }

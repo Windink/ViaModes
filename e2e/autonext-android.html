@@ -1,19 +1,25 @@
 <!DOCTYPE html>
 <!-- 连播 + 选集跳页自动续播 真机测试台（MuMu + Via）。
-     三段式流程（同一文件，query part=1/2/3 区分；progress key 按媒体 URL host+path，
-     所以三段各用不同媒体文件，bb720 → bb1080 → bb1080）：
+     两段式流程（同一文件，query part=1/2 区分；progress key 按媒体 URL host+path，
+     所以两段各用不同媒体文件，part1 → bb720、part2 → bb1080）：
 
      part1  开播放器（有手势）→ 断言 vvFindNext 从选集表认出「第 2 集」跳页地址
             → 点选集面板第 2 集格子（vvEpGo：写 autoNextLast{why:'ep'} → 关播放器 → 跳页）
+            选集面板点格子本来就允许跳页，这条通道保持原样。
      part2  无任何手势：boot 的 vvConsumeAutoNext 应在 3s 后自动开播放器（选集跳页通道
-            端到端）→ 断言 findNext 认出第 3 集 → 置 autoplayNext → 播到结束
-            （vvOnEnded → vvNavNext：写 autoNextLast → 跳页）
-     part3  无手势：consume 自动续播（连播通道端到端）→ 断言当前集 = 3 且无下一集
-            → 播到结束 → 「播放结束」自动关播放器
+            端到端）→ 断言 findNext 认出第 3 集 → 置 autoplayNext → 播到结束。
+            片尾连播必须留在播放器里换集（vvOnEnded → vvNextFromPage：取回第 3 集页面
+            HTML 自己找片源，再原地 openPlayer），所以这一段不再跳页，第 3 集也没有独立
+            页面：断言地址栏不变、片源换成第 3 集媒体、VV._curEp 跟到 3、末集无下一集、
+            播完自动关播放器。
 
      剧集链接由页面按当前 URL 动态生成（part=N），保证「当前集」靠 href 精确匹配；
      媒体条目在 __vv 挂出来后立刻注入（必须在 consume 的 3s 定时器之前）。
-     断言在页面内做，POST /__report 回本地服务，scripts/mumu-autonext.mjs 汇总。 -->
+     断言在页面内做，POST /__report 回本地服务，scripts/mumu-autonext.mjs 汇总。
+
+     页面上只允许出现一条 .mp4 地址（下面 #next-src）：vvNextFromPage 取回 HTML 后由
+     vvMediaFromHtml 按出现顺序逐个探测，页面上多写一条就会挑错片源。运行时用的本段
+     媒体因此拆成「目录 + 文件名」，不拼成完整的相对路径。 -->
 <html lang="zh">
 <head>
 <meta charset="utf-8">
@@ -27,6 +33,9 @@
 <body>
 <h3>连播 / 选集跳页自动续播 真机测试台</h3>
 <div id="eps"></div>
+<!-- 第 3 集的片源：给 vvNextFromPage 取回本页 HTML 后解析用。文本里不能带数字，
+     否则会被 vvEpCollectLinks 当成第 N 集收进选集表。 -->
+<a id="next-src" href="/e2e/flower.mp4">下一集片源</a>
 <pre id="log"></pre>
 <script>
 (function () {
@@ -37,10 +46,13 @@
   });
   var PART = parseInt(qs.part || '1', 10) || 1;
   var RUN = qs.run || ('r' + Date.now());
-  var MEDIA = [null,
-    location.origin + '/e2e/media/bb720.mp4',
-    location.origin + '/e2e/media/bb1080.mp4',
-    location.origin + '/e2e/media/bb1080.mp4'][PART];
+  // 本段自己播的媒体：目录与文件名分开写，避免在静态 HTML 里留下第二条完整的 .mp4 路径
+  var MEDIA_DIR = location.origin + '/e2e/media/';
+  var MEDIA = [null, MEDIA_DIR + 'bb720.mp4', MEDIA_DIR + 'bb1080.mp4'][PART] || '';
+  // 片尾连播换过来的第 3 集媒体（与 #next-src 保持一致，断言用）。
+  // flower.mp4 在 /e2e/ 下，不在 /e2e/media/ ——写错目录时取页能解析出地址，
+  // 但 HEAD 探测 404，表现成「片尾连播原地换集没生效」，很容易往产品代码上找错。
+  var NEXT_MEDIA = location.origin + '/e2e/flower.mp4';
   var pass = 0, fail = 0, errs = 0;
 
   function urlFor(n) {
@@ -76,7 +88,7 @@
   function vv() { return window.__vv || null; }
 
   // 等 __vv 挂出来；挂出来第一件事是把本段媒体注入 VV.items——
-  // part2/3 的 vvConsumeAutoNext 在 boot 后 3s 挑第一个非 BLOB 条目开播放器，
+  // part2 的 vvConsumeAutoNext 在 boot 后 3s 挑第一个非 BLOB 条目开播放器，
   // 注入晚了它就挑空了
   async function waitVV(ms) {
     var deadline = Date.now() + (ms || 10000);
@@ -117,12 +129,33 @@
   function scanCur() {
     try { return vv().epScan(true).current.page; } catch (e) { return -99; }
   }
+  function curEpNum() {
+    try { return (vv().VV && vv().VV._curEp && vv().VV._curEp.num >= 0) ? vv().VV._curEp.num : -1; } catch (e) { return -99; }
+  }
+  function activeUrl() {
+    try { return (vv().VV && vv().VV.active && vv().VV.active.item && vv().VV.active.item.url) || ''; } catch (e) { return ''; }
+  }
+  // 片尾连播失败时只看「没换源」判不出是哪一环断的：ended 有没有触发、连播分支
+  // 走的是 nextItem 还是 nextPage、取页是不是还在飞，全都一起报回来。
+  function endState() {
+    var A = (vv() && vv().VV && vv().VV.active) || {};
+    var v = pv();
+    return JSON.stringify({
+      url: (A.item && A.item.url) || '', ended: v ? !!v.ended : null,
+      t: v ? +v.currentTime.toFixed(2) : null, dur: v ? v.duration : null,
+      nextItem: A.nextItem ? A.nextItem.url : '', nextPage: A.nextPage || '',
+      busy: !!A._nextBusy, endHandled: !!(vv() && vv().VV && vv().VV._endHandled),
+      curEp: curEpNum(), playerActive: !!(vv() && vv().VV && vv().VV.playerActive),
+      nextDiag: (vv() && vv().VV && vv().VV._nextDiag) || []
+    });
+  }
 
   send({ tag: 'boot', part: PART, href: location.pathname + location.search, media: MEDIA });
 
   async function main() {
     var w = await waitVV();
     if (!w) { fatal('__vv 没挂出来'); return; }
+    if (PART > 2) { fatal('第 3 集没有独立页面：片尾连播已改成在播放器内原地换集，请用 part=1/2'); return; }
 
     if (PART === 1) {
       // —— part1：开播放器 → findNext 查选集表 → 点第 2 集格子（vvEpGo 跳页）——
@@ -155,8 +188,6 @@
       await wait(300);
       var cell = document.querySelector('.vv-ep-cell[data-kind="page"][data-num="2"]');
       ok('P1 选集面板渲染出第 2 集格子', !!cell);
-      var stored = null;
-      try { stored = w.get('autoNextLast'); } catch (e2) {}
       if (cell) cell.click();
       await wait(400);
       var stored2 = null;
@@ -169,69 +200,83 @@
       return;
     }
 
-    if (PART === 2) {
-      // —— part2：无手势，boot 的 vvConsumeAutoNext 自动开播放器（选集跳页通道端到端）——
-      var v2 = await waitPlayer(14000);
-      ok('P2 无手势自动续播：播放器已开', !!v2, v2 ? 't=' + v2.currentTime.toFixed(2) : 'no video');
-      if (!v2) { fatal('P2 consume 没开出播放器'); return; }
-      await wait(1200);
-      ok('P2 播放器在播', v2.paused === false && v2.currentTime > 0,
-        'paused=' + v2.paused + ' t=' + v2.currentTime.toFixed(2) + ' dur=' + v2.duration);
-      ok('P2 播的是 bb1080（本段媒体）', (v2.currentSrc || v2.src || '').indexOf('bb1080') >= 0,
-        v2.currentSrc || v2.src || '');
+    // —— part2：无手势，boot 的 vvConsumeAutoNext 自动开播放器（选集跳页通道端到端）——
+    var v2 = await waitPlayer(14000);
+    ok('P2 无手势自动续播：播放器已开', !!v2, v2 ? 't=' + v2.currentTime.toFixed(2) : 'no video');
+    if (!v2) { fatal('P2 consume 没开出播放器'); return; }
+    await wait(1200);
+    ok('P2 播放器在播', v2.paused === false && v2.currentTime > 0,
+      'paused=' + v2.paused + ' t=' + v2.currentTime.toFixed(2) + ' dur=' + v2.duration);
+    ok('P2 播的是 bb1080（本段媒体）', (v2.currentSrc || v2.src || '').indexOf('bb1080') >= 0,
+      v2.currentSrc || v2.src || '');
 
-      var cur2 = scanCur();
-      ok('P2 当前集 = 2', cur2 === 2, 'cur=' + cur2);
-      // findNext 在 open +1400ms 才跑，waitPlayer 检出时刻与 open 之间有偏移，
-      // 固定等 1.2s 会撞竞态（上一轮就栽在这）——轮询等到出现或超时
-      var np2 = null, dl2 = Date.now() + 4000;
-      while (Date.now() < dl2) {
-        var A2x = (vv().VV.active || {}).nextPage || '';
-        if (A2x === urlFor(3)) { np2 = A2x; break; }
-        await wait(250);
-      }
-      var A2 = vv().VV.active || {};
-      ok('P2 findNext 记下第 3 集跳页地址', np2 === urlFor(3),
-        'nextPage=' + (A2.nextPage || '""') + ' expect=' + urlFor(3));
-
-      // 开连播，播到结束 → vvOnEnded → vvNavNext（连播通道）→ 跳 part3
-      w.VV.cfg.autoplayNext = true;
-      if (!(await waitDur(v2, 10000))) { fatal('P2 拿不到视频时长'); return; }
-      send({ tag: 'done', part: 2, pass: pass, fail: fail });
-      try { v2.currentTime = v2.duration - 0.15; } catch (e4) {}
-      // 等 ended 自然触发跳页；没跳走由驱动超时兜底
-      return;
+    var cur2 = scanCur();
+    ok('P2 当前集 = 2', cur2 === 2, 'cur=' + cur2);
+    // findNext 在 open +1400ms 才跑，waitPlayer 检出时刻与 open 之间有偏移，
+    // 固定等 1.2s 会撞竞态（上一轮就栽在这）——轮询等到出现或超时
+    var np2 = null, dl2 = Date.now() + 4000;
+    while (Date.now() < dl2) {
+      var A2x = (vv().VV.active || {}).nextPage || '';
+      if (A2x === urlFor(3)) { np2 = A2x; break; }
+      await wait(250);
     }
+    var A2 = vv().VV.active || {};
+    ok('P2 findNext 记下第 3 集跳页地址', np2 === urlFor(3),
+      'nextPage=' + (A2.nextPage || '""') + ' expect=' + urlFor(3));
 
-    if (PART === 3) {
-      // —— part3：无手势，连播标记 → consume 自动续播 ——
-      var v3 = await waitPlayer(14000);
-      ok('P3 连播自动续播：播放器已开', !!v3, v3 ? 't=' + v3.currentTime.toFixed(2) : 'no video');
-      if (!v3) { fatal('P3 consume 没开出播放器'); return; }
-      await wait(1200);
-      ok('P3 播放器在播', v3.paused === false && v3.currentTime > 0,
-        'paused=' + v3.paused + ' t=' + v3.currentTime.toFixed(2));
-      ok('P3 从头播（上一段结束已清进度）', v3.currentTime < 3, 't=' + v3.currentTime.toFixed(2));
+    // 开连播，播到结束 → vvOnEnded → vvNextFromPage（取回第 3 集页面自己找片源，原地换集）
+    w.VV.cfg.autoplayNext = true;
+    if (!(await waitDur(v2, 10000))) { fatal('P2 拿不到视频时长'); return; }
+    var href0 = location.href;
+    v2.addEventListener('ended', function () {
+      send({ tag: 'diag', part: PART, phase: 'ended', msg: endState() });
+    });
+    send({ tag: 'diag', part: PART, phase: 'before-seek', msg: endState() });
+    try { v2.currentTime = v2.duration - 0.15; } catch (e4) {}
 
-      var cur3 = scanCur();
-      ok('P3 当前集 = 3', cur3 === 3, 'cur=' + cur3);
-      var A3 = w.VV.active || {};
-      ok('P3 末集无下一集（选集表与 bump 都认不出）', !A3.nextPage && !A3.nextItem,
-        'nextPage=' + (A3.nextPage || '""') + ' nextItem=' + (A3.nextItem ? A3.nextItem.url : '""'));
-
-      // 播到结束：无下一集 → 「播放结束」→ 自动关播放器
-      if (!(await waitDur(v3, 10000))) { fatal('P3 拿不到视频时长'); return; }
-      try { v3.currentTime = v3.duration - 0.15; } catch (e5) {}
-      var closed = false;
-      var deadline = Date.now() + 8000;
-      while (Date.now() < deadline) {
-        if (vv().VV && !vv().VV.playerActive) { closed = true; break; }
-        await wait(300);
-      }
-      ok('P3 播完自动关播放器（播放结束路径）', closed, 'playerActive=' + (vv().VV && vv().VV.playerActive));
-      send({ tag: 'done', part: 3, pass: pass, fail: fail });
-      log('done: ' + pass + ' passed, ' + fail + ' failed');
+    // 取页 + 探测是异步的（最长 15s），轮询等原地换集落地
+    var switched = false, v3 = null, dl3 = Date.now() + 25000;
+    while (Date.now() < dl3) {
+      var cv = pv();
+      var au = activeUrl();
+      if (cv && au && au.indexOf('flower') >= 0) { switched = true; v3 = cv; break; }
+      await wait(250);
     }
+    if (!switched) send({ tag: 'diag', part: PART, phase: 'switch-timeout', msg: endState() });
+    ok('P2 片尾连播：地址栏不变（没有跳页）', location.href === href0,
+      'now=' + location.href + ' before=' + href0);
+    ok('P2 片尾连播：片源换成第 3 集媒体', switched, 'active=' + activeUrl() + ' expect=' + NEXT_MEDIA);
+    ok('P2 片尾连播：当前集跟到第 3 集', curEpNum() === 3, '_curEp=' + curEpNum());
+    if (!switched) { fatal('P2 片尾连播没有原地换到第 3 集'); return; }
+
+    ok('P2 换集后播放器仍在播', v3.paused === false, 'paused=' + v3.paused + ' t=' + v3.currentTime.toFixed(2));
+
+    // 末集：findNext 在换集 +1400ms 重跑，选集表认出当前集 3 且没有更大的集号，
+    // 必须直接收手（不许再去猜「媒体数字 +1」/「页面链接 ±1」）
+    await wait(2200);
+    var A3 = vv().VV.active || {};
+    ok('P2 末集无下一集（选集表认出当前集且无更大集号）', !A3.nextPage && !A3.nextItem,
+      'nextPage=' + (A3.nextPage || '""') + ' nextItem=' + (A3.nextItem ? A3.nextItem.url : '""'));
+    ok('P2 末集「下一集」按钮收起', (function () {
+      var b = document.getElementById('vv-next-btn');
+      return !b || b.style.display === 'none';
+    })(), (function () {
+      var b = document.getElementById('vv-next-btn');
+      return b ? 'display=' + b.style.display : 'no btn';
+    })());
+
+    // 播到结束：无下一集 → 「播放结束」→ 自动关播放器
+    if (!(await waitDur(v3, 10000))) { fatal('P2 第 3 集拿不到视频时长'); return; }
+    try { v3.currentTime = v3.duration - 0.15; } catch (e5) {}
+    var closed = false;
+    var deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      if (vv().VV && !vv().VV.playerActive) { closed = true; break; }
+      await wait(300);
+    }
+    ok('P2 末集播完自动关播放器（播放结束路径）', closed, 'playerActive=' + (vv().VV && vv().VV.playerActive));
+    send({ tag: 'done', part: 2, pass: pass, fail: fail });
+    log('done: ' + pass + ' passed, ' + fail + ' failed');
   }
 
   window.addEventListener('error', function (e) {

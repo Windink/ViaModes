@@ -496,7 +496,9 @@ function vvDropItemByUrl(url) {
 function vvResolve(rawUrl, contentType) {
     if (!rawUrl || typeof rawUrl !== 'string') return null;
     var u = rawUrl.trim();
-    if (!u || u.length > 2048) return null;
+    // 2048 是按"普通地址"估的。多参数 token / 嵌套签名的播放地址（网关把整个签名串
+    // 再 URL 编码进 query）轻松超过这个长度，整条被丢掉就等于这个片源永远搜不到。
+    if (!u || u.length > 8192) return null;
     if (u.indexOf('data:') === 0 || u.indexOf('javascript:') === 0 || u.indexOf('about:') === 0) return null;
     if (u.indexOf('blob:') === 0) {
         return { url: u, type: 'BLOB', name: '' };
@@ -556,6 +558,24 @@ function vvResolve(rawUrl, contentType) {
     return { url: u, type: type, name: name.slice(-60), host: host };
 }
 
+// 接口直接返回清单文本、URL 既没有 .m3u8 也没有 mpegurl Content-Type 时，vvResolve 认不出来，
+// 只能靠 body 魔数（#EXTM3U / #EXT-X- 前缀）确证是 HLS；放宽扩展名或 Content-Type 一定误报。
+// 这时必须用「请求 URL」建条目：请求 URL 才是播放器能直接播的那条，清单里的地址由
+// vvNoteHlsBody 另行处理。补上 name/host 是为了让列表与下载沿用同一套兜底逻辑。
+function vvHlsItemFromUrl(rawUrl) {
+    var u = String(rawUrl || '').trim();
+    if (!u || u.length > 8192) return null;
+    if (u.indexOf('blob:') === 0 || u.indexOf('data:') === 0 ||
+        u.indexOf('javascript:') === 0 || u.indexOf('about:') === 0) return null;
+    var abs = u;
+    try { abs = new URL(u, location.href).href; } catch (eAbs) { abs = u; }
+    var lo = abs.toLowerCase();
+    if (lo.indexOf('http://') !== 0 && lo.indexOf('https://') !== 0) return null;
+    var host = '';
+    try { host = new URL(abs).hostname.replace(/^www\./, ''); } catch (eH) { host = ''; }
+    return { url: abs, type: 'HLS', name: host, host: host };
+}
+
 // 是否是"纯音频"的 HLS 清单（只有声音没有画面）。
 // 有的站点会同时吐出 /asp/hls/…（视频）、/asp/hlsaudio/…（音轨）、
 // /asp/audio/…/mp3/…（音频）多个主清单，点错就变黑屏，必须在列表里降权。
@@ -567,7 +587,12 @@ function vvLooksLikeAudioHls(url) {
     for (var i = 0; i < segs.length; i++) {
         var s = segs[i];
         if (!s || s === 'main.m3u8' || s === 'index.m3u8' || s === 'playlist.m3u8') continue;
-        if (/(?:^|[-_.])(?:audio|mp3|aac|audioonly)(?:$|[-_.])/.test(s)) return true;
+        // 同时带 video 的段（/hls/audio-video/1080p/、/vod/audio_video/index.m3u8）是音视频合流，
+        // 画面在里面，判成音轨就会被降权、贴「m3u8·音轨」并在选集里被排除——整部片子点不进去。
+        if (s.indexOf('video') >= 0) continue;
+        // aac 不再算音轨线索：x-aac-enc、h264_aac 这类编码名里也带 aac，
+        // 段级命中会把正常码率目录误判成纯音频。
+        if (/(?:^|[-_.])(?:audio|mp3|audioonly)(?:$|[-_.])/.test(s)) return true;
         if (/^(?:hlsaudio|audioonly|audio_stream|audio-stream|audiom3u8)$/.test(s)) return true;
     }
     return false;
@@ -631,7 +656,17 @@ function vvPushItem(item) {
     }
     VV.items.splice(at, 0, item);
     if (VV.items.length > 60) {
-        var old = VV.items.pop();
+        // 原来无条件 pop()：新条目若排在末尾（rank 比列表里所有条目都差），刚插进去就被自己挤掉，
+        // 列表一满就再也看不到新片源。改为淘汰「rank 最差里最旧的」那条——
+        // 从尾部往前找、只在严格更差时才换目标，同 rank 里留下的就是最旧的。
+        var worstIdx = VV.items.length - 1;
+        var worstRank = vvItemRank(VV.items[worstIdx]);
+        for (var wi = VV.items.length - 2; wi >= 0; wi--) {
+            var wr = vvItemRank(VV.items[wi]);
+            if (wr > worstRank) { worstRank = wr; worstIdx = wi; }
+        }
+        var old = VV.items[worstIdx];
+        VV.items.splice(worstIdx, 1);
         delete VV.seen[old.url];
     }
     try { if (vvUI && vvUI.panel && VV._panelOpen) vvRenderPanel(vvUI.panel); } catch (eR) {}
@@ -641,10 +676,14 @@ function vvPushItem(item) {
 
 function vvScanText(text, source) {
     if (!text || text.length > 600000) return;
-    // 先做低成本预检，绝大多数 API 文本不含视频扩展名，直接跳过昂贵的正则
-    if (text.indexOf('.m3u8') < 0 && text.indexOf('.mp4') < 0 && text.indexOf('.m4v') < 0 &&
-        text.indexOf('.webm') < 0 && text.indexOf('.mkv') < 0 && text.indexOf('.flv') < 0 &&
-        text.indexOf('.f4v') < 0) return;
+    // 接口体里的地址常被框架/网关转义成 https:\/\/cdn\/a.m3u8，而 VV_SCAN_RX 要求字面 //，
+    // 转义后整条匹配不上（下面 \u002f 那步替换发生在匹配之后，救不回来）。
+    // 先解开转义斜杠；多数文本里没有，用 indexOf 挡掉那次整份拷贝。
+    if (text.indexOf('\\/') >= 0) text = text.replace(/\\\//g, '/');
+    // 低成本预检：绝大多数 API 文本不含视频扩展名，直接跳过昂贵的正则。
+    // 原来七次 indexOf 全是大小写敏感的，接口返回 .M3U8 / .MP4 时整份被跳过；
+    // 改成单趟、忽略大小写的一次匹配（toLowerCase() 会先整份拷贝一份字符串）。
+    if (!/[.](?:m3u8|mp4|m4v|webm|mkv|flv|f4v)/i.test(text)) return;
     var hits = 0;
     var m;
     VV_SCAN_RX.lastIndex = 0;

@@ -1,5 +1,12 @@
 function openPlayer(item, opts) {
     if (!item || !item.url) { vvToast('无效视频'); return; }
+    // 换源 / 原地换集 / 失败重试都会重入 openPlayer：上一轮「下一集」的异步结果必须作废。
+    // 探测（最长 9s）与取页（最长 15s）晚回来时不能写进新的 VV.active——vvFindNext 自己
+    // 会 bump，但 openPlayer 到它那 1.4s 之间的窗口它管不到。
+    try { VV._nextRun = (VV._nextRun || 0) + 1; } catch (eNR) {}
+    // 原地换集的「重扫窗口」也必须收掉：否则定时器会在新播放器打开后继续扫，
+    // 扫到候选又调一次 openPlayer，把用户刚选的源顶掉。
+    try { if (typeof vvEpGoAbort === 'function') vvEpGoAbort(); } catch (eGA) {}
     // opts.epNum / opts.epTitle：由「下一集」和选集原地换集传进来的集号与集名。
     // 原地换集时 location 和页面 DOM 都还停在原来那一集，没有任何东西会自己更新，
     // 标题栏与选集面板的当前集高亮只能靠这两个值。不传 = 普通打开，清掉旧集号。
@@ -24,6 +31,14 @@ function openPlayer(item, opts) {
     // 先把话放出去：别的页签收到就交还解码器。Android 的硬件解码器是设备级的，
     // 不打招呼的话，多开几个视频页就会轮到"分片能下、就是不出画"。
     try { vvRequestPeerRelease(); } catch (ePR) {}
+    // 旧 VV.active 的 hls 实例必须**在换掉引用之前**销毁。vvLoadMedia 开头的 vvKillMedia
+    // 读的是新的 VV.active（hls 还是 null），旧实例会被漏掉：继续后台拉分片、Worker 不释放，
+    // 两个实例还会同时监听同一个 <video>（ended / seeking 都被旧实例处理）。
+    // 连续原地换集就是「越播越慢」，最后弹「解码器不够用」。
+    if (VV.active && (VV.active.hls || VV.active._inst)) {
+        try { vvKillMedia(); } catch (eKM) {}
+        try { vvKillAllHls(); } catch (eKA) {}
+    }
     VV.active = {
         item: item,
         url: item.url,
@@ -937,8 +952,14 @@ function vvArmStartWatchdog(delay) {
                 // 而请求其实还挂着、数据也还在来——那正是"慢"。
                 // 真拉不动的，hls.js 会给出 fatal，走它自己的错误分支；看门狗这边
                 // 还有弱证据 45s / 总上限 120s 兜底，不会无限等。
-                var dead = code >= 400;
-                var flow = dead ? 0 : vvNetFlow(act, nowMs);
+                // 先算流量证据再判死。_lastHttpCode 是「最后一次见到的状态码」的粘性值，
+                // 只在非致命错误里写、成功后不清零：起播阶段只要出现一个 4xx（变体探测、
+                // 加密 key、某个分片），旧逻辑就 dead=true → flow 强制成 0 → keep 必然为
+                // false，哪怕 6 秒内还有分片到账也会弹「这个视频源播不了」。
+                // 现在要求「3 秒内出现过 4xx」且「这段时间没有任何字节到账」才算源站拒绝。
+                var flow = vvNetFlow(act, nowMs);
+                var fresh = code >= 400 && (nowMs - (act._lastHttpCodeAt || 0)) < 3000;
+                var dead = fresh && flow === 0;
                 var strong = flow >= 2;
                 // 有没有确认过"链路是通的"：收到过字节、或元数据已经解析出来。
                 // 通了的按 VV_WDOG_NET_S 等，完全没动静的按 VV_WDOG_WEAK_S 判死。
@@ -1499,6 +1520,7 @@ function vvLoadMedia(item) {
         VV.active._buffering = false;
         VV.active._sawFrame = false;
         VV.active._lastHttpCode = 0;
+        VV.active._lastHttpCodeAt = 0;
         VV.active._blobOnly = false;
         VV.active._netFail = 0;
         try { clearTimeout(VV.active._seekModeTimer); } catch (eSM) {}
@@ -1704,10 +1726,14 @@ function vvLoadMedia(item) {
                     } catch (eLE) {}
                     try {
                         if (!data.fatal) {
-                            // 记录最近一次 HTTP 状态，供失败卡片判断"是 403 还是网络问题"
+                            // 记录最近一次 HTTP 状态，供失败卡片判断"是 403 还是网络问题"。
+                            // 音轨 / 字幕清单的 4xx 不算主源被拒：hls.js 会继续用别的档位正常播，
+                            // 把它记进 _lastHttpCode 会让起播看门狗把整条流误判成已死。
                             try {
-                                if (data.response && data.response.code && VV.active) {
+                                var sideTrack = /audioTrack|subtitleTrack/i.test(String(data.details || ''));
+                                if (!sideTrack && data.response && data.response.code && VV.active) {
                                     VV.active._lastHttpCode = data.response.code;
+                                    VV.active._lastHttpCodeAt = Date.now();
                                 }
                             } catch (eC0) {}
                             // 只在完全没有画面数据时轻推一下；seek 过程中不要反复 startLoad 打断分片加载
@@ -1718,6 +1744,14 @@ function vvLoadMedia(item) {
                         // 重试再多次也不会好，直接给失败卡片，别让用户对着黑屏等
                         var hc = 0;
                         try { hc = (data.response && data.response.code) || 0; } catch (eC1) {}
+                        // fatal 的 4xx/5xx 也要落账：否则看门狗拿到的 code 恒为 0，
+                        // 既判不出「源站拒绝」，失败文案也只能是那句通用的「长时间没有拿到画面数据」。
+                        try {
+                            if (hc && VV.active && !/audioTrack|subtitleTrack/i.test(String(data.details || ''))) {
+                                VV.active._lastHttpCode = hc;
+                                VV.active._lastHttpCodeAt = Date.now();
+                            }
+                        } catch (eC2a) {}
                         if (hc === 403 || hc === 401) {
                             try { if (VV.active) VV.active._lastHttpCode = hc; } catch (eC2) {}
                             vvShowErr('源站返回 HTTP ' + hc + '，拒绝第三方播放。这类站点的播放地址常是一次性鉴权的，被页面播放器用掉后无法复用。可以点「外部播放器」试试，或直接在页面里播放。', '这个视频源播不了');
@@ -2369,6 +2403,10 @@ function vvHideCS() {
 function closePlayer() {
     // 每一步独立 try：任何一步抛错都不能影响后面的清理，
     // 否则页面会被"冻住"（overflow:hidden + 全屏播放器层），看起来像整个浏览器坏了。
+    // 播放器退场也要作废「下一集」的异步结果与原地换集的重扫定时器：
+    // 它们晚回来会对着已经关掉的播放器再 openPlayer 一次（界面自己弹回来）。
+    try { VV._nextRun = (VV._nextRun || 0) + 1; } catch (eNR) {}
+    try { if (typeof vvEpGoAbort === 'function') vvEpGoAbort(); } catch (eGA) {}
     try { vvFlushLazy(); } catch (e1) {}
     try { vvSaveNow(); } catch (e2) {}
     try { vvStopWatchdog(); } catch (e3) {}

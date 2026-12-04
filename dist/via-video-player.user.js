@@ -2,8 +2,8 @@
 // @name         Via 视频嗅探播放器
 // @name:en      Via Video Sniffer & Player
 // @namespace    viamodes.local
-// @version      1.0.5
-// @vvbuild      2026-12-04 02:31
+// @version      1.0.7
+// @vvbuild      2026-12-04 06:54
 // @author       ViaModes
 // @description  网页视频嗅探 + 全屏播放器：网页铺满（把站点播放器放大到可视区）、悬浮角标、mp4/m3u8 播放、手势调节音量亮度与快进、倍速、画质/音轨切换、进度记忆、锁屏、片头片尾、连播、调 Via 下载
 // @description:en  Sniff web videos and play with a fullscreen player; page-fill mode enlarges the site's own player to the viewport (gestures, speed, resume, m3u8, next-episode, download)
@@ -23,7 +23,7 @@
 // ==/UserScript==
 (function(){
 "use strict";
-var VV_VERSION = "1.0.5", VV_BUILD = "2026-12-04 02:31";
+var VV_VERSION = "1.0.7", VV_BUILD = "2026-12-04 06:54";
 var VV_HLS_URLS = ["https://fastly.jsdelivr.net/npm/hls.js@1/dist/hls.min.js","https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js","https://unpkg.com/hls.js@1/dist/hls.min.js"];
 /*! hls.js 1.7.3 | Copyright (c) 2017 Dailymotion (http://www.dailymotion.com) | Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0) | https://github.com/video-dev/hls.js | 本副本为官方 dist/hls.min.js 原样内联，未修改；许可证全文见 vendor/LICENSE-hlsjs 与 vendor/LICENSE-Apache-2.0 */
 (function(){try{!function e(t){var r,i;r=this,i=function(){"use strict";function r(e,t){(null==t||t>e.length)&&(t=e.length);for(var r=0,i=Array(t);r<t;r++)i[r]=e[r];return i}function i(e,t,r,i,n,a,s){try{var o=e[a](s),l=o.value}catch(e){return void r(e)}o.done?t(l):Promise.resolve(l).then(i,n)}function n(e,t){for(var r=0;r<t.length;r++){var i=t[r];i.enumerable=i.enumerable||!1,i.configurable=!0,"value"in i&&(i.writable=!0),Object.defineProperty(e,y(i.key),i)}}function a(e,t,r){return t&&n(e.prototype,t),r&&n(e,r),Object.defineProperty(e,"prototype",{writable:!1}),e}function s(e,t){var i="undefined"!=typeof Symbol&&e[Symbol.iterator]||e["@@iterator"];if(i)return(i=i.call(e)).next.bind(i);if(Array.isArray(e)||(i=function(e,t){if(e){if("string"==typeof e)return r(e,t);var i={}.toString.call(e).slice(8,-1);return"Object"===i&&e.constructor&&(i=e.constructor.name),"Map"===i||"Set"===i?Array.from(e):"Arguments"===i||/^(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array$/.test(i)?r(e,t):void 0}}(e))||t){i&&(e=i);var n=0;return function(){return n>=e.length?{done:!0}:{done:!1,value:e[n++]}}}throw new TypeError("Invalid attempt to iterate non-iterable instance.\nIn order to be iterable, non-array objects must have a [Symbol.iterator]() method.")}function o(e,t,r){return(t=y(t))in e?Object.defineProperty(e,t,{value:r,enumerable:!0,configurable:!0,writable:!0}):e[t]=r,e}function l(){return l=Object.assign?Object.assign.bind():function(e){for(var t=1;t<arguments.length;t++){var r=arguments[t];for(var i in r)({}).hasOwnProperty.call(r,i)&&(e[i]=r[i])}return e},l.apply(null,arguments)}function u(e){return u=Object.setPrototypeOf?Object.getPrototypeOf.bind():function(e){return e.__proto__||Object.getPrototypeOf(e)},u(e)}function d(e,t){e.prototype=Object.create(t.prototype),e.prototype.constructor=e,p(e,t)}function h(){try{var e=!Boolean.prototype.valueOf.call(Reflect.construct(Boolean,[],(function(){})))}catch(e){}return(h=function(){return!!e})()}function f(e,t){var r=Object.keys(e);if(Object.getOwnPropertySymbols){var i=Object.getOwnPropertySymbols(e);t&&(i=i.filter((function(t){return Object.getOwnPropertyDescriptor(e,t).enumerable}))),r.push.apply(r,i)}return r}function c(e){for(var t=1;t<arguments.length;t++){var r=null!=arguments[t]?arguments[t]:{};t%2?f(Object(r),!0).forEach((function(t){o(e,t,r[t])})):Object.getOwnPropertyDescriptors?Object.defineProperties(e,Object.getOwnPropertyDescriptors(r)):f(Object(r)).forEach((function(t){Object.defineProperty(e,t,Object.getOwnPropertyDescriptor(r,t))}))}return e}function g(e,t){if(null==e)return{};var r={};for(var i in e)if({}.hasOwnProperty.call(e,i)){if(-1!==t.indexOf(i))continue;r[i]=e[i]}return r}function v(){
@@ -529,7 +529,9 @@ function vvDropItemByUrl(url) {
 function vvResolve(rawUrl, contentType) {
     if (!rawUrl || typeof rawUrl !== 'string') return null;
     var u = rawUrl.trim();
-    if (!u || u.length > 2048) return null;
+    // 2048 是按"普通地址"估的。多参数 token / 嵌套签名的播放地址（网关把整个签名串
+    // 再 URL 编码进 query）轻松超过这个长度，整条被丢掉就等于这个片源永远搜不到。
+    if (!u || u.length > 8192) return null;
     if (u.indexOf('data:') === 0 || u.indexOf('javascript:') === 0 || u.indexOf('about:') === 0) return null;
     if (u.indexOf('blob:') === 0) {
         return { url: u, type: 'BLOB', name: '' };
@@ -589,6 +591,24 @@ function vvResolve(rawUrl, contentType) {
     return { url: u, type: type, name: name.slice(-60), host: host };
 }
 
+// 接口直接返回清单文本、URL 既没有 .m3u8 也没有 mpegurl Content-Type 时，vvResolve 认不出来，
+// 只能靠 body 魔数（#EXTM3U / #EXT-X- 前缀）确证是 HLS；放宽扩展名或 Content-Type 一定误报。
+// 这时必须用「请求 URL」建条目：请求 URL 才是播放器能直接播的那条，清单里的地址由
+// vvNoteHlsBody 另行处理。补上 name/host 是为了让列表与下载沿用同一套兜底逻辑。
+function vvHlsItemFromUrl(rawUrl) {
+    var u = String(rawUrl || '').trim();
+    if (!u || u.length > 8192) return null;
+    if (u.indexOf('blob:') === 0 || u.indexOf('data:') === 0 ||
+        u.indexOf('javascript:') === 0 || u.indexOf('about:') === 0) return null;
+    var abs = u;
+    try { abs = new URL(u, location.href).href; } catch (eAbs) { abs = u; }
+    var lo = abs.toLowerCase();
+    if (lo.indexOf('http://') !== 0 && lo.indexOf('https://') !== 0) return null;
+    var host = '';
+    try { host = new URL(abs).hostname.replace(/^www\./, ''); } catch (eH) { host = ''; }
+    return { url: abs, type: 'HLS', name: host, host: host };
+}
+
 // 是否是"纯音频"的 HLS 清单（只有声音没有画面）。
 // 有的站点会同时吐出 /asp/hls/…（视频）、/asp/hlsaudio/…（音轨）、
 // /asp/audio/…/mp3/…（音频）多个主清单，点错就变黑屏，必须在列表里降权。
@@ -600,7 +620,12 @@ function vvLooksLikeAudioHls(url) {
     for (var i = 0; i < segs.length; i++) {
         var s = segs[i];
         if (!s || s === 'main.m3u8' || s === 'index.m3u8' || s === 'playlist.m3u8') continue;
-        if (/(?:^|[-_.])(?:audio|mp3|aac|audioonly)(?:$|[-_.])/.test(s)) return true;
+        // 同时带 video 的段（/hls/audio-video/1080p/、/vod/audio_video/index.m3u8）是音视频合流，
+        // 画面在里面，判成音轨就会被降权、贴「m3u8·音轨」并在选集里被排除——整部片子点不进去。
+        if (s.indexOf('video') >= 0) continue;
+        // aac 不再算音轨线索：x-aac-enc、h264_aac 这类编码名里也带 aac，
+        // 段级命中会把正常码率目录误判成纯音频。
+        if (/(?:^|[-_.])(?:audio|mp3|audioonly)(?:$|[-_.])/.test(s)) return true;
         if (/^(?:hlsaudio|audioonly|audio_stream|audio-stream|audiom3u8)$/.test(s)) return true;
     }
     return false;
@@ -664,7 +689,17 @@ function vvPushItem(item) {
     }
     VV.items.splice(at, 0, item);
     if (VV.items.length > 60) {
-        var old = VV.items.pop();
+        // 原来无条件 pop()：新条目若排在末尾（rank 比列表里所有条目都差），刚插进去就被自己挤掉，
+        // 列表一满就再也看不到新片源。改为淘汰「rank 最差里最旧的」那条——
+        // 从尾部往前找、只在严格更差时才换目标，同 rank 里留下的就是最旧的。
+        var worstIdx = VV.items.length - 1;
+        var worstRank = vvItemRank(VV.items[worstIdx]);
+        for (var wi = VV.items.length - 2; wi >= 0; wi--) {
+            var wr = vvItemRank(VV.items[wi]);
+            if (wr > worstRank) { worstRank = wr; worstIdx = wi; }
+        }
+        var old = VV.items[worstIdx];
+        VV.items.splice(worstIdx, 1);
         delete VV.seen[old.url];
     }
     try { if (vvUI && vvUI.panel && VV._panelOpen) vvRenderPanel(vvUI.panel); } catch (eR) {}
@@ -674,10 +709,14 @@ function vvPushItem(item) {
 
 function vvScanText(text, source) {
     if (!text || text.length > 600000) return;
-    // 先做低成本预检，绝大多数 API 文本不含视频扩展名，直接跳过昂贵的正则
-    if (text.indexOf('.m3u8') < 0 && text.indexOf('.mp4') < 0 && text.indexOf('.m4v') < 0 &&
-        text.indexOf('.webm') < 0 && text.indexOf('.mkv') < 0 && text.indexOf('.flv') < 0 &&
-        text.indexOf('.f4v') < 0) return;
+    // 接口体里的地址常被框架/网关转义成 https:\/\/cdn\/a.m3u8，而 VV_SCAN_RX 要求字面 //，
+    // 转义后整条匹配不上（下面 \u002f 那步替换发生在匹配之后，救不回来）。
+    // 先解开转义斜杠；多数文本里没有，用 indexOf 挡掉那次整份拷贝。
+    if (text.indexOf('\\/') >= 0) text = text.replace(/\\\//g, '/');
+    // 低成本预检：绝大多数 API 文本不含视频扩展名，直接跳过昂贵的正则。
+    // 原来七次 indexOf 全是大小写敏感的，接口返回 .M3U8 / .MP4 时整份被跳过；
+    // 改成单趟、忽略大小写的一次匹配（toLowerCase() 会先整份拷贝一份字符串）。
+    if (!/[.](?:m3u8|mp4|m4v|webm|mkv|flv|f4v)/i.test(text)) return;
     var hits = 0;
     var m;
     VV_SCAN_RX.lastIndex = 0;
@@ -791,34 +830,76 @@ XMLHttpRequest.prototype.send = function () {
     return VvOfSend.apply(self, arguments);
 };
 
+// 靠 body 魔数认清单：接口直接返回清单文本、URL 不带 .m3u8、Content-Type 是 text/plain 或
+// application/json 时，vvResolve 返回 null，后面的 vvScanText 预检（找扩展名）也过不去，整条漏掉。
+// 只有 #EXTM3U / #EXT-X- 前缀能确证这是 HLS，放宽扩展名或 Content-Type 一定误报。
+function vvNoteManifestBody(text, url) {
+    try {
+        var t = text || '';
+        if (t.indexOf('#EXTM3U') !== 0 && t.indexOf('#EXT-X-') !== 0) return false;
+        var it = vvHlsItemFromUrl(url);
+        if (!it) return false;
+        // 先 note 再 push：媒体清单若落在已知主清单目录下，note 会把它记成变体，
+        // 随后的 push 就能按变体直接拒绝，避免先入列表再删掉时角标多跳一次。
+        try { vvNoteHlsBody(it, t, url); } catch (eH) {}
+        vvPushItem(it);
+        return true;
+    } catch (e) { return false; }
+}
+
 function vvOnXhr(xhr) {
     try {
+        // 状态码先判：站点换集时常并发探测多条线路，404/403 的死地址照样走到这里，
+        // vvPushItem 只按 URL 去重，先到的坏地址会占位、甚至挤掉好的那条。
+        // 2xx（含 204/206）照常处理；status === 0（file:// 等拿不到状态码的场景）保持原行为。
+        var st = 0;
+        try { st = Number(xhr.status) || 0; } catch (eS) {}
+        if (st >= 400) return;
+
         var rt = xhr.responseType;
-        if (rt && rt !== 'text' && rt !== 'json' && rt !== '') return;
+        // responseType 守卫只用来保护 responseText / body 读取，不能挡在判定前面：
+        // URL 与 Content-Type 都不依赖 responseType，而站点自己的播放器常把 m3u8 用
+        // arraybuffer / blob 拉走，守卫在前面就等于这类片源整条不登记。
+        var textOk = !rt || rt === 'text' || rt === '';
         var ct = '';
         var len = 0;
         try { ct = (xhr.getResponseHeader && xhr.getResponseHeader('Content-Type')) || ''; } catch (eC) {}
         try { len = Number(xhr.getResponseHeader && xhr.getResponseHeader('Content-Length')) || 0; } catch (eL) {}
-        var r = vvResolve(xhr._vvUrl || '', ct);
+        var reqUrl = xhr._vvUrl || '';
+        var r = vvResolve(reqUrl, ct);
+        var suspended = vvSniffSuspended();
         if (r) {
             // URL 本身就认出来了：只有 HLS 清单需要读 body（要挑码率），其余不必读。
-            if (r.type === 'HLS') {
-                try { vvNoteHlsBody(r, xhr.responseText || '', xhr.responseURL || xhr._vvUrl); } catch (eH) {}
+            // 挂起（播放中）时连这次读取也省掉，arraybuffer/blob 拿不到文本同样跳过 body，
+            // 两种情况都仍然入列表——一眼能认出的 m3u8 不能漏。
+            if (r.type === 'HLS' && textOk && !suspended) {
+                var hlsTxt = '';
+                try { hlsTxt = xhr.responseText || ''; } catch (eT) {}
+                try { vvNoteHlsBody(r, hlsTxt, xhr.responseURL || reqUrl); } catch (eH) {}
             }
             vvPushItem(r);
             return;
         }
+        // 播放中挂起：跳过 body 读取与正文扫描，把 CPU 让给解码；嗅探窗口内自动恢复完整路径。
+        if (suspended) return;
         // 没认出来，才需要读 body 找线索。但先过闸门：
         // JS/CSS/HTML 这类大响应读了纯属浪费（见 vvWantBody 注释）。
         if (rt === 'json') {
-            if (xhr.response && vvWantBody(ct || 'application/json', len, xhr._vvUrl)) {
+            if (xhr.response && vvWantBody(ct || 'application/json', len, reqUrl)) {
                 vvScanText(JSON.stringify(xhr.response), 'api');
             }
             return;
         }
-        if (!vvWantBody(ct, len, xhr._vvUrl)) return;
-        var txt = xhr.responseText;
-        if (txt && txt.length < 600000) vvScanText(txt, null);
+        if (!textOk) return;
+        var txt = '';
+        try { txt = xhr.responseText || ''; } catch (eT2) {}
+        if (!txt) return;
+        // 魔数闸门比 vvWantBody 宽：responseText 在 XHR 里已经物化，没有 clone/流复制成本，
+        // 所以只要 len 不超过 VV_BODY_MAX 就读一次做 #EXTM3U 前缀检查。
+        // 少了这一步，"接口直接吐清单文本、URL 无扩展名、Content-Type 是 text/plain" 的源全漏。
+        if (len <= VV_BODY_MAX && vvNoteManifestBody(txt, xhr.responseURL || reqUrl)) return;
+        if (!vvWantBody(ct, len, reqUrl)) return;
+        if (txt.length < 600000) vvScanText(txt, null);
     } catch (e) {}
 }
 
@@ -836,15 +917,23 @@ if (typeof VvOfFetch === 'function') {
         if (inputUrl) {
             p.then(function (resp) {
                 try {
+                    // 状态码先判：站点换集时并发探测多条线路，404/403 的死地址照样 resolve 成功，
+                    // vvPushItem 只按 URL 去重，先到的坏地址会占位/挤掉好的那条。
+                    // status === 0（opaque 响应 / file:// 等拿不到状态码）保持原行为。
+                    var st = 0;
+                    try { st = Number(resp && resp.status) || 0; } catch (eS) {}
+                    if (st !== 0 && (st >= 400 || (resp && resp.ok === false))) return;
                     var ct = '';
                     try { ct = resp.headers.get('Content-Type') || ''; } catch (e2) {}
                     var len = 0;
                     try { len = Number(resp.headers.get('Content-Length')) || 0; } catch (e3) {}
                     var url = (resp && resp.url) || inputUrl;
+                    var suspended = vvSniffSuspended();
                     var r = vvResolve(url, ct);
                     if (r) {
                         // 清单要读 body 才能挑码率；其余类型 URL 已经说明一切，不必读。
-                        if (r.type === 'HLS') {
+                        // 挂起时连 clone 都省掉：clone() 是流复制 + 全量缓冲，和解码抢 CPU。
+                        if (r.type === 'HLS' && !suspended) {
                             try {
                                 resp.clone().text().then(function (t) {
                                     try { vvNoteHlsBody(r, t, url); } catch (eH) {}
@@ -859,11 +948,18 @@ if (typeof VvOfFetch === 'function') {
                         if (r2) vvPushItem(r2);
                         return;
                     }
+                    // 播放中挂起：跳过 body clone 与正文扫描。上面"一眼能认出的 m3u8"已经登记，
+                    // 嗅探窗口（vvSniffBoost）打开时自动恢复完整路径。
+                    if (suspended) return;
                     // 闸门必须在 clone 之前：clone() 本身就是一次流复制 + 全量缓冲，
                     // "先读了再看有没有用"等于把代价付完了才决定不读。
+                    // 魔数判定也在闸门之后：fetch 没有已物化的文本，读 body 就得付 clone 的代价。
                     if (!vvWantBody(ct, len, url)) return;
                     resp.clone().text().then(function (t) {
-                        if (t && t.length < 600000) vvScanText(t, null);
+                        try {
+                            if (vvNoteManifestBody(t, url)) return;
+                            if (t && t.length < 600000) vvScanText(t, null);
+                        } catch (eT) {}
                     }).catch(function () {});
                 } catch (e1) {}
             }, function () {});
@@ -1050,6 +1146,11 @@ function vvStartDomScan() {
 var vvPerfCursor = 0;
 var vvPerfSeen = {};
 var vvPerfTimer = null;
+// 资源条目数组的缓存。getEntriesByType('resource') 每次调用都会重新分配整份数组，
+// 广告页上几千条资源时，光这次分配就够主线程喝一壶；PerformanceObserver 触发
+// （有新资源到达）或上一轮没取到东西时才重新取。
+var vvPerfEntries = null;
+var vvPerfDirty = true;
 
 function vvScanPerf(limit) {
     try {
@@ -1057,7 +1158,14 @@ function vvScanPerf(limit) {
         if (vvSniffSuspended()) return 0; // 播放中挂起资源计时扫描（原地换集的窗口内除外）
         var perf = window.performance || (typeof performance !== 'undefined' ? performance : null);
         if (!perf || typeof perf.getEntriesByType !== 'function') return 0;
-        var entries = perf.getEntriesByType('resource');
+        var entries = vvPerfEntries;
+        // 没有 PerformanceObserver 的旧 WebView 里没人置脏标记，缓存只会让"刷新/换集"时的
+        // 补扫永远读到旧快照，这种环境直接每次重取（本来也没有 PO 回调可依赖）。
+        if (!entries || !entries.length || vvPerfDirty || !VV._perfObs) {
+            entries = perf.getEntriesByType('resource');
+            vvPerfEntries = entries || null;
+            vvPerfDirty = false;
+        }
         if (!entries || !entries.length) return 0;
         // 资源条目是累积列表；用游标分批处理，避免广告页几千条资源卡住主线程
         if (vvPerfCursor > entries.length) vvPerfCursor = 0;
@@ -1093,14 +1201,20 @@ function vvStartPerfScan() {
     vvScanPerf();
     try {
         if (window.PerformanceObserver) {
-            var po = new PerformanceObserver(function () { vvSchedulePerf(250); });
+            var po = new PerformanceObserver(function () {
+                // 播放中不排扫描任务；脏标记照记，恢复后下一次扫描才会重新取 entries，
+                // 否则挂起期间到达的资源会被这份缓存永远漏掉。
+                if (vvSniffSuspended()) { vvPerfDirty = true; return; }
+                vvPerfDirty = true;
+                vvSchedulePerf(250);
+            });
             po.observe({ entryTypes: ['resource'] });
             VV._perfObs = po;
         }
     } catch (e) {}
     // 兼容不支持 PerformanceObserver 的旧 WebView；覆盖首屏和懒加载资源
     [400, 1600, 4000, 8000].forEach(function (ms) {
-        setTimeout(vvScanPerf, ms);
+        setTimeout(function () { vvPerfDirty = true; vvScanPerf(); }, ms);
     });
 }
 var VV_CSS = `
@@ -1795,44 +1909,57 @@ function vvOpfsHash(str) {
 }
 
 // 哪些 query 参数是「一次性凭证」：token / 签名 / 时间戳 / 会话。
-// 只按名字判会漏掉生僻命名，所以再加一层按值判（长串、十六进制签名、秒/毫秒时间戳）。
-// 判错方向只有一种代价：多留一个参数 → 缓存少命中（安全）；
-// 反过来（把决定内容的参数丢掉）会让两段不同内容共用一个 key —— 那才是事故。
+// **只按参数名判**。v1.0.5 曾加过一层「按值判」（长串 / 十六进制 / 10~13 位数字），
+// 方向是反的：大量站点的资源 id / 集号 id 本身就长这样（`?vid=<16 位 hex>`、
+// `?id=<13 位数字>`、`?res=<40 位 base64>`），把它们当凭证丢掉，两段不同内容就会
+// 共用一个 key —— 换集命中上一集的分片，正是这次改动要消灭的事故。
+// 判错方向只有一种代价：多留一个参数 → 缓存少命中（安全）。拿不准就保留。
 var VV_OPFS_VOLATILE_KEY = /^(?:token|access_token|auth|authorization|sign|signature|sig|expires?|exp|timestamp|ts|_t|_ts|_|rnd|random|nonce|md5|hmac|hash|secret|session|sid|clientip|ip|spm|from|share)$/i;
 
 function vvOpfsVolatile(name, val) {
     if (VV_OPFS_VOLATILE_KEY.test(String(name || ''))) return true;
     var v = String(val === undefined || val === null ? '' : val);
-    if (!v) return true;                        // 空值不带信息
-    if (v.length >= 32) return true;            // 长串基本都是 token / 签名 / 资源 hash
-    if (/^[0-9a-f]{16,}$/i.test(v)) return true; // 十六进制签名
-    if (/^\d{10,13}$/.test(v)) return true;      // 秒 / 毫秒时间戳
-    return false;
+    return !v;                                 // 空值不带信息
 }
 
+// 返回 null = 这个地址不适合缓存（上层当 MISS，且不写缓存）。
+// 宁可整条放弃，也绝不「静默丢掉一部分参数」——那会让两个只在该参数上不同的地址
+// 算出同一个 key，直接串片。
 function vvOpfsKey(url, rangeStart, rangeEnd) {
     var k;
     try {
         var u = new URL(url);
-        k = u.hostname.replace(/^www\./, '') + (u.pathname || '');
+        // host（含端口）：hostname 会把 :8080 / :9090 的两个站点归成一个 key
+        k = u.host.replace(/^www\./, '') + (u.pathname || '');
         var search = u.search ? u.search.slice(1) : '';
         if (search) {
-            var keep = [];
             var parts = search.split('&');
-            for (var i = 0; i < parts.length && i < 24; i++) {
+            if (parts.length > 24) return null;      // 参数太多：不猜，放弃缓存
+            var keep = [], names = {}, dup = false;
+            for (var i = 0; i < parts.length; i++) {
                 if (!parts[i]) continue;
                 var eq = parts[i].indexOf('=');
                 var nm = eq < 0 ? parts[i] : parts[i].slice(0, eq);
                 var vl = eq < 0 ? '' : parts[i].slice(eq + 1);
                 if (vvOpfsVolatile(nm, vl)) continue;
+                if (names[nm]) dup = true;           // 同名重复参数：顺序敏感，不能排序归一
+                names[nm] = 1;
                 keep.push(nm + '=' + vl);
             }
-            if (keep.length) k += '?' + keep.sort().join('&');
+            if (keep.length) k += '?' + (dup ? keep.join('&') : keep.sort().join('&'));
         }
     } catch (e) {
-        k = String(url || '').split('?')[0].slice(0, 200);
+        // 解析失败（相对地址等）：原来的兜底是 split('?')[0]，等于整条 query 全丢，
+        // 正是文件头判定为「v1.0.3 错写法」的行为，再叠 200 字符截断还会撞 key。
+        return null;
     }
     if (rangeEnd > 0) k += '@' + rangeStart + '-' + rangeEnd;
+    // 索引里每条都存完整 key（index.json），超长会撑大它；截断后补一个整条 URL 的哈希防碰撞
+    if (k.length > 512) {
+        var tail = '';
+        try { tail = vvOpfsHash(String(url || '')); } catch (e2) { tail = String(k.length); }
+        k = k.slice(0, 400) + '~' + tail;
+    }
     return k;
 }
 
@@ -2047,6 +2174,14 @@ function vvOpfsClear() {
 //   onError(error, context, networkDetails, stats)
 //   onTimeout(stats, context, networkDetails) / onAbort(stats, context, networkDetails)
 //   onProgress(stats, context, data, networkDetails)
+// hls.js 全链路的 stats 时间基是 performance.now()（清单刷新调度 `requestScheduled =
+// stats.loading.start + …` 直接拿它和 performance.now() 比）。写 Date.now() 会差 8 个
+// 数量级：直播清单的 setTimeout 被钳到约 24.8 天，再也不刷新；我们自己的 ETA 也会算出负数。
+function vvNowP() {
+    try { return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(); }
+    catch (e) { return Date.now(); }
+}
+
 var vvHlsBaseLoader = null;   // hls.js 默认 loader 构造器（vvOpfsSetInner 记下）
 
 function vvGmFallbackLoader(cfg) {
@@ -2054,6 +2189,8 @@ function vvGmFallbackLoader(cfg) {
     this._i = null;
     this._gm = null;
     this._dead = false;
+    this._userAborted = false;   // 「用户/上层主动中止」，与内层 stats.aborted 不是一回事
+    this._poll = 0;
     this.stats = {
         aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0, bwEstimate: 0,
         loading: { start: 0, first: 0, end: 0 }, parsing: { start: 0, end: 0 }, buffering: { start: 0, first: 0, end: 0 }
@@ -2063,7 +2200,9 @@ function vvGmFallbackLoader(cfg) {
 vvGmFallbackLoader.prototype._sync = function (stats) {
     if (!stats || this._dead) return;
     try {
-        this.stats.aborted = !!stats.aborted;
+        // 只升不降：abort() 刚置的 true 不能被内层「已终态 → aborted=false」覆盖回去，
+        // 否则迟到的 GM onload 会通过守卫，给已中止的 load 发 onSuccess。
+        if (stats.aborted) this.stats.aborted = true;
         this.stats.loaded = stats.loaded || 0;
         this.stats.total = stats.total || 0;
         this.stats.retry = stats.retry || 0;
@@ -2074,37 +2213,76 @@ vvGmFallbackLoader.prototype._sync = function (stats) {
     } catch (e) {}
 };
 
+// 穿透两层 wrapper 拿最内层（真正的 XhrLoader）的 stats
+vvGmFallbackLoader.prototype._deepStats = function () {
+    var s = null, g = this._i, i = 0;
+    while (g && i < 4) { if (g.stats) s = g.stats; g = g._i; i++; }
+    return s;
+};
+
+// vendor 的 XhrLoader 下载过程中只改自己的 stats、从不回调 onProgress（onProgress 只在
+// readyState 4 调一次），而 hls.js 把 frag.stats 指向我们这层 wrapper。不轮询抄回来，
+// 飞行期间 loading.start / loaded 全是 0：hls.js 的放弃规则会把「已下 0 字节、已耗时 =
+// performance.now()」当真（提前放弃分片、乱降档），我们自己的 ETA 也永远出不来。
+vvGmFallbackLoader.prototype._startPoll = function () {
+    var self = this;
+    self._stopPoll();
+    if (!self._i) return;
+    self._poll = setInterval(function () {
+        var s = self._deepStats();
+        if (s) self._sync(s);
+    }, 200);
+};
+vvGmFallbackLoader.prototype._stopPoll = function () {
+    if (this._poll) { try { clearInterval(this._poll); } catch (e) {} this._poll = 0; }
+};
+
 vvGmFallbackLoader.prototype.load = function (context, lcfg, callbacks) {
     var self = this;
-    // base loader 一次实例只能 load 一次（vendor 里会 throw "Loader can only be used once"），
-    // 所以每次 load 都新建一个内层实例
+    // base loader 一次实例只能 load 一次（vendor 里 stats.loading.start 已置就 throw
+    // "Loader can only be used once."）。hls.js 每次 load 都新建 loader 实例，正常不会二次
+    // load；万一被复用，销毁旧内层重建，别让整条加载链断掉。
+    if (self._i && self._i.stats && self._i.stats.loading && self._i.stats.loading.start) {
+        try { self._i.destroy(); } catch (eD) {}
+        self._i = null;
+    }
     if (!self._i && vvHlsBaseLoader) {
         try { self._i = new vvHlsBaseLoader(self._cfg); } catch (e) { self._i = null; }
     }
     if (!self._i) { self._gmLoad(context, lcfg, callbacks, null); return; }
+    self.stats.loading = { start: vvNowP(), first: 0, end: 0 };
+    self._startPoll();
     try {
         self._i.load(context, lcfg, {
             onSuccess: function (resp, stats, ctx, nd) {
+                self._stopPoll();
                 self._sync(stats);
                 if (callbacks.onSuccess) callbacks.onSuccess(resp, self.stats, ctx, nd);
             },
             onError: function (err, ctx, nd, stats) {
+                self._stopPoll();
                 self._sync(stats);
-                if (self._dead || self.stats.aborted) {
+                // 判据必须是「上层主动中止」而不是内层 stats.aborted：vendor 的 readystatechange
+                // 报错路径不调 abortInternal（aborted 保持 false，可以兜底），但 loadtimeout 是
+                // **先 abortInternal 再 onTimeout**，超时必然把 aborted 置成 true —— 拿它当判据
+                // 会让超时路径的兜底变成死代码（v1.0.5 的 bug，超时站点照样一直转圈）。
+                if (self._dead || self._userAborted) {
                     if (callbacks.onError) callbacks.onError(err, ctx, nd, self.stats);
                     return;
                 }
                 self._gmLoad(context, lcfg, callbacks, err);
             },
             onTimeout: function (stats, ctx, nd) {
+                self._stopPoll();
                 self._sync(stats);
-                if (self._dead || self.stats.aborted) {
+                if (self._dead || self._userAborted) {
                     if (callbacks.onTimeout) callbacks.onTimeout(self.stats, ctx, nd);
                     return;
                 }
                 self._gmLoad(context, lcfg, callbacks, null);
             },
             onAbort: function (stats, ctx, nd) {
+                self._stopPoll();
                 self._sync(stats);
                 if (callbacks.onAbort) callbacks.onAbort(self.stats, ctx, nd);
             },
@@ -2115,6 +2293,8 @@ vvGmFallbackLoader.prototype.load = function (context, lcfg, callbacks) {
         });
     } catch (eL) {
         // 内层 loader 直接抛（例如配置不合法）也照样走兜底，别把整条加载链打断
+        self._stopPoll();
+        try { if (self._i) self._i.destroy(); } catch (eD2) {}
         self._i = null;
         self._gmLoad(context, lcfg, callbacks, null);
     }
@@ -2122,10 +2302,11 @@ vvGmFallbackLoader.prototype.load = function (context, lcfg, callbacks) {
 
 vvGmFallbackLoader.prototype._gmLoad = function (context, lcfg, callbacks, prevErr) {
     var self = this;
+    var err = prevErr;
     function fail() {
-        if (self._dead) return;
-        if (prevErr && callbacks.onError) { callbacks.onError(prevErr, context, null, self.stats); return; }
-        if (!prevErr && callbacks.onTimeout) { callbacks.onTimeout(self.stats, context, null); return; }
+        if (self._dead || self._userAborted) return;
+        if (err && callbacks.onError) { callbacks.onError(err, context, null, self.stats); return; }
+        if (!err && callbacks.onTimeout) { callbacks.onTimeout(self.stats, context, null); return; }
         if (callbacks.onError) callbacks.onError({ code: 0, text: 'gm-fallback-failed' }, context, null, self.stats);
     }
     if (typeof GM_xmlhttpRequest !== 'function' || !context || !context.url) { fail(); return; }
@@ -2143,23 +2324,37 @@ vvGmFallbackLoader.prototype._gmLoad = function (context, lcfg, callbacks, prevE
     if (!headers.Referer && !headers.referer) headers.Referer = location.href;
     if (context.rangeEnd > 0) headers.Range = 'bytes=' + (context.rangeStart || 0) + '-' + (context.rangeEnd - 1);
     var isBin = rt === 'arraybuffer';
-    var t0 = Date.now();
+    var t0 = vvNowP();
     self.stats.loading = { start: t0, first: 0, end: 0 };
     var opt = {
         method: 'GET',
         url: context.url,
         headers: headers,
-        timeout: 20000,
+        // 跟着 hls.js 自己的策略走（fragLoadPolicy / manifestLoadPolicy / keyLoadPolicy，
+        // seek 期间还会放宽）；写死 20s 会让兜底路径的失败节奏和主路径对不上，
+        // 看门狗与 _manifLoadingSince 的判据全被拉长。
+        timeout: (lcfg && lcfg.timeout) || 20000,
         onload: function (r) {
             self._gm = null;
-            if (self._dead || self.stats.aborted) return;
+            if (self._dead || self._userAborted) return;
             var st = r && r.status;
             // 与 hls.js 默认 loader 保持一致：只认 2xx
-            if (!(st >= 200 && st < 300)) { fail(); return; }
+            if (!(st >= 200 && st < 300)) {
+                // GM 拿到了真实状态码：盖掉原始 XHR 错误（跨域被挡时多半是 code=0），
+                // 否则失败卡片与看门狗永远只看到 0，判不出「源站拒绝（403）」。
+                if (st) err = { code: st, text: (r && r.statusText) || 'gm-fallback' };
+                fail();
+                return;
+            }
             var data = isBin ? r.response : (r.responseText !== undefined ? r.responseText : r.response);
             if (isBin ? !(data && data.byteLength) : (typeof data !== 'string')) { fail(); return; }
-            var t1 = Date.now() <= t0 ? t0 + 1 : Date.now();
             var len = isBin ? data.byteLength : data.length;
+            // Range 请求必须校验长度：服务端忽略 Range 返回整文件时，base XhrLoader 至少会
+            // warn，我们不校验就会把整文件写进带 @start-end 后缀的缓存 key —— 持久化污染，
+            // 之后每次命中都分片错位。
+            if (isBin && context.rangeEnd > 0 && len !== context.rangeEnd - (context.rangeStart || 0)) { fail(); return; }
+            var t1 = vvNowP();
+            if (t1 <= t0) t1 = t0 + 1;
             self.stats.loaded = self.stats.total = len;
             self.stats.loading = { start: t0, first: t0, end: t1 };
             self.stats.bwEstimate = Math.round(8000 * len / (t1 - t0));
@@ -2176,15 +2371,26 @@ vvGmFallbackLoader.prototype._gmLoad = function (context, lcfg, callbacks, prevE
 };
 
 vvGmFallbackLoader.prototype.abort = function () {
+    this._userAborted = true;
     this.stats.aborted = true;
+    this._stopPoll();
     if (this._i) { try { this._i.abort(); } catch (e) {} }
     if (this._gm) { try { this._gm.abort(); } catch (e2) {} this._gm = null; }
 };
 
 vvGmFallbackLoader.prototype.destroy = function () {
     this._dead = true;
+    this._stopPoll();
     if (this._i) { try { this._i.destroy(); } catch (e) {} }
     if (this._gm) { try { this._gm.abort(); } catch (e2) {} this._gm = null; }
+};
+
+// hls.js 会用（都有 typeof / && 守卫，不补也不崩，但直播 ageHeader 恒 0 会让 CDN tune-in 失效）
+vvGmFallbackLoader.prototype.getResponseHeader = function (name) {
+    try { return this._i && this._i.getResponseHeader ? this._i.getResponseHeader(name) : null; } catch (e) { return null; }
+};
+vvGmFallbackLoader.prototype.getCacheAge = function () {
+    try { return this._i && this._i.getCacheAge ? this._i.getCacheAge() : null; } catch (e) { return null; }
 };
 
 // ---- hls.js fragment loader 包装 ----
@@ -2205,87 +2411,155 @@ function vvOpfsSetInner(hlsCtor) {
 
 function vvOpfsFragLoader(cfg) {
     if (vvOpfs._inner) this._i = new vvOpfs._inner(cfg);
+    this._dead = false;
+    this._userAborted = false;
+    this._poll = 0;
     this.stats = {
         aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0, bwEstimate: 0,
         loading: { start: 0, first: 0, end: 0 }, parsing: { start: 0, end: 0 }, buffering: { start: 0, first: 0, end: 0 }
     };
 }
 
+vvOpfsFragLoader.prototype._syncStats = function (stats) {
+    if (!stats || this._dead) return;
+    try {
+        if (stats.aborted) this.stats.aborted = true;   // 只升不降，别把 abort() 刚置的标志覆盖回去
+        this.stats.loaded = stats.loaded || 0;
+        this.stats.total = stats.total || 0;
+        this.stats.retry = stats.retry || 0;
+        this.stats.bwEstimate = stats.bwEstimate || 0;
+        this.stats.loading = stats.loading || this.stats.loading;
+        this.stats.parsing = stats.parsing || this.stats.parsing;
+    } catch (eS) {}
+};
+vvOpfsFragLoader.prototype._deepStats = function () {
+    var s = null, g = this._i, i = 0;
+    while (g && i < 4) { if (g.stats) s = g.stats; g = g._i; i++; }
+    return s;
+};
+vvOpfsFragLoader.prototype._startPoll = function () {
+    var self = this;
+    self._stopPoll();
+    if (!self._i) return;
+    self._poll = setInterval(function () {
+        var s = self._deepStats();
+        if (s) self._syncStats(s);
+    }, 200);
+};
+vvOpfsFragLoader.prototype._stopPoll = function () {
+    if (this._poll) { try { clearInterval(this._poll); } catch (e) {} this._poll = 0; }
+};
+
 vvOpfsFragLoader.prototype.load = function (context, lcfg, callbacks) {
     var self = this;
-    if (!self._i || !vvOpfsEnabled() || !vvOpfs.ready || !context || context.responseType !== 'arraybuffer') {
-        if (self._i) return self._i.load(context, lcfg, callbacks);
-        if (callbacks && callbacks.onError) callbacks.onError({ code: 0, text: 'loader-missing' }, lcfg, context, null);
+    var started = false;
+    // 内层加载只允许发起一次：OPFS 读盘的 .then 与 .catch 都会走到这里，二次 load 会让 base
+    // 抛 "Loader can only be used once."；而且异常发生在 .catch 回调里会变成 unhandled
+    // rejection —— hls.js 收不到任何回调，分片 promise 永不 settle，看门狗只能等总超时。
+    function startInner(wrap) {
+        if (started) return;
+        started = true;
+        try {
+            self._i.load(context, lcfg, wrap);
+        } catch (eL) {
+            self._stopPoll();
+            if (callbacks && callbacks.onError) {
+                try { callbacks.onError({ code: 0, text: 'loader-throw' }, context, null, self.stats); } catch (e2) {}
+            }
+        }
+    }
+    // 包一层回调：把内层的实时 stats 同步回 wrapper。hls.js 在 load() 时就把 frag.stats 指到
+    // wrapper 的 stats（e.stats=h.stats），inner 回调参数里的 stats 只是参考值——不同步的话
+    // 诊断的下载速率、ABR 的带宽估计和我们自己的 ETA 拿到的全是 0。
+    function wrapCallbacks(putKey) {
+        return {
+            onSuccess: function (resp, stats, ctx, nd) {
+                self._stopPoll();
+                self._syncStats(stats);
+                if (putKey) {
+                    try {
+                        var d = resp && resp.data;
+                        // 写缓存前再校验一次 Range 长度（GM 通道已校验过一道，这里是双保险）：
+                        // 整文件写进带 @start-end 的 key 会持久化污染缓存。
+                        var lenOk = !(context.rangeEnd > 0) || !d || d.byteLength === context.rangeEnd - (context.rangeStart || 0);
+                        // resp.data 的 ArrayBuffer 在 hls.js 开 worker 时会被 transfer 给 transmux
+                        // worker（detach 后 byteLength=0）——异步写 OPFS 前必须在本同步栈里先复制
+                        // 一份，否则写出去的是 0 字节文件，读回 size 校验失败、删条目重下，死循环。
+                        if (lenOk && d && d.byteLength) vvOpfsPut(putKey, d.slice(0));
+                    } catch (eP) {}
+                }
+                if (callbacks.onSuccess) callbacks.onSuccess(resp, self.stats, ctx, nd);
+            },
+            // hls.js 1.x 的签名是 (error, context, networkDetails, stats)，
+            // 写成 (err, stats, ctx, nd) 会把 context 当 stats 同步，错误后诊断里的
+            // 下载速率 / 字节数会被清成 0
+            onError: function (err, ctx, nd, stats) { self._stopPoll(); self._syncStats(stats); if (callbacks.onError) callbacks.onError(err, ctx, nd, self.stats); },
+            onTimeout: function (stats, ctx, nd) { self._stopPoll(); self._syncStats(stats); if (callbacks.onTimeout) callbacks.onTimeout(self.stats, ctx, nd); },
+            onAbort: function (stats, ctx, nd) { self._stopPoll(); self._syncStats(stats); if (callbacks.onAbort) callbacks.onAbort(self.stats, ctx, nd); },
+            onProgress: function (stats, ctx, data, nd) { if (stats) self._syncStats(stats); if (callbacks.onProgress) callbacks.onProgress(stats, ctx, data, nd); }
+        };
+    }
+    // 不走缓存的四种情况：没有内层 loader / 关掉缓存或未就绪 / 非 arraybuffer / key 认不出。
+    // 注意**仍然要包一层同步 stats**：frag.stats 指向的是我们这层，裸透传 callbacks 会让
+    // ETA 与速度统计恒为 0（用户关掉播放缓存后必然发生）。
+    var noCache = !self._i || !vvOpfsEnabled() || !vvOpfs.ready || !context || context.responseType !== 'arraybuffer';
+    var key = noCache ? null : vvOpfsKey(context.url, context.rangeStart, context.rangeEnd);
+    if (noCache || !key) {
+        if (!self._i) {
+            if (callbacks && callbacks.onError) callbacks.onError({ code: 0, text: 'loader-missing' }, context, null, self.stats);
+            return;
+        }
+        self.stats.loading = { start: vvNowP(), first: 0, end: 0 };
+        self._startPoll();
+        startInner(wrapCallbacks(null));
         return;
     }
-    var key = vvOpfsKey(context.url, context.rangeStart, context.rangeEnd);
     // 磁盘读取的真实耗时直接喂给 stats：诊断面板的「下载速率」按分片字节/耗时算，
     // 命中缓存时耗时应计入磁盘读——给 0ms 会让诊断输出 NaN，也给 ABR 一个
-    // 如实（命中即快）的带宽样本。
-    var t0 = Date.now();
+    // 如实（命中即快）的带宽样本。时间基必须是 performance.now()，与 hls.js 一致。
+    var t0 = vvNowP();
     vvOpfsGet(key).then(function (buf) {
-        if (self._dead || self.stats.aborted) return;
+        if (self._dead || self._userAborted) return;
         if (buf) {
             vvOpfs.hits++;
-            var t1 = Date.now() <= t0 ? t0 + 1 : Date.now();
+            var t1 = vvNowP();
+            if (t1 <= t0) t1 = t0 + 1;
             self.stats.loaded = self.stats.total = buf.byteLength;
             self.stats.loading = { start: t0, first: t0, end: t1 };
             setTimeout(function () {
-                if (self._dead || self.stats.aborted) return;
+                if (self._dead || self._userAborted) return;
                 try { callbacks.onSuccess({ url: context.url, data: buf }, self.stats, context, null); } catch (eH) {}
             }, 0);
         } else {
             vvOpfs.misses++;
-            // hls.js 在 load() 时就把 frag.stats 指到 wrapper 的 stats（e.stats=h.stats），
-            // inner 回调参数里的 stats 只是参考值——不把 inner 的网络计时同步回
-            // self.stats，诊断的下载速率统计和 ABR 的带宽估计拿到的全是 0。
-            self._syncStats = function (stats) {
-                if (!stats || self._dead) return;
-                try {
-                    self.stats.aborted = !!stats.aborted;
-                    self.stats.loaded = stats.loaded || 0;
-                    self.stats.total = stats.total || 0;
-                    self.stats.retry = stats.retry || 0;
-                    self.stats.bwEstimate = stats.bwEstimate || 0;
-                    self.stats.loading = stats.loading || self.stats.loading;
-                    self.stats.parsing = stats.parsing || self.stats.parsing;
-                } catch (eS) {}
-            };
-            self._i.load(context, lcfg, {
-                onSuccess: function (resp, stats, ctx, nd) {
-                    self._syncStats(stats);
-                    try {
-                        // resp.data 的 ArrayBuffer 在 hls.js 开 worker 时会被 transfer 给
-                        // transmux worker（detach 后 byteLength=0）——异步写 OPFS 前必须
-                        // 在本同步栈里先复制一份，否则写出去的是 0 字节文件，
-                        // 读回 size 校验失败、删条目重下，死循环。
-                        if (resp && resp.data && resp.data.byteLength) vvOpfsPut(key, resp.data.slice(0));
-                    } catch (eP) {}
-                    if (callbacks.onSuccess) callbacks.onSuccess(resp, stats, ctx, nd);
-                },
-                // hls.js 1.x 的签名是 (error, context, networkDetails, stats)，
-                // 写成 (err, stats, ctx, nd) 会把 context 当 stats 同步，错误后诊断里的
-                // 下载速率 / 字节数会被清成 0
-                onError: function (err, ctx, nd, stats) { self._syncStats(stats); if (callbacks.onError) callbacks.onError(err, ctx, nd, stats); },
-                onTimeout: function (stats, ctx, nd) { self._syncStats(stats); if (callbacks.onTimeout) callbacks.onTimeout(stats, ctx, nd); },
-                onAbort: function (stats, ctx, nd) { self._syncStats(stats); if (callbacks.onAbort) callbacks.onAbort(stats, ctx, nd); },
-                onProgress: function (stats, ctx, nd) { if (stats) self._syncStats(stats); if (callbacks.onProgress) callbacks.onProgress(stats, ctx, nd); }
-            });
+            self.stats.loading = { start: vvNowP(), first: 0, end: 0 };
+            self._startPoll();
+            startInner(wrapCallbacks(key));
         }
     }).catch(function (e) {
         vvOpfs.errors++;
-        if (!self._dead && !self.stats.aborted && self._i) {
-            self._i.load(context, lcfg, callbacks);
-        }
+        if (self._dead || self._userAborted) return;
+        self.stats.loading = { start: vvNowP(), first: 0, end: 0 };
+        self._startPoll();
+        startInner(wrapCallbacks(key));
     });
 };
 vvOpfsFragLoader.prototype.abort = function () {
+    this._userAborted = true;
     this.stats.aborted = true;
+    this._stopPoll();
     if (this._i) { try { this._i.abort(); } catch (e) {} }
 };
 vvOpfsFragLoader.prototype.destroy = function () {
     this._dead = true;
+    this._stopPoll();
     if (this._i) { try { this._i.destroy(); } catch (e) {} }
+};
+vvOpfsFragLoader.prototype.getResponseHeader = function (name) {
+    try { return this._i && this._i.getResponseHeader ? this._i.getResponseHeader(name) : null; } catch (e) { return null; }
+};
+vvOpfsFragLoader.prototype.getCacheAge = function () {
+    try { return this._i && this._i.getCacheAge ? this._i.getCacheAge() : null; } catch (e) { return null; }
 };
 
 try { vvOpfsInit(); } catch (eOI) {}
@@ -2693,6 +2967,13 @@ function vvSafeName(name) {
 }
 function openPlayer(item, opts) {
     if (!item || !item.url) { vvToast('无效视频'); return; }
+    // 换源 / 原地换集 / 失败重试都会重入 openPlayer：上一轮「下一集」的异步结果必须作废。
+    // 探测（最长 9s）与取页（最长 15s）晚回来时不能写进新的 VV.active——vvFindNext 自己
+    // 会 bump，但 openPlayer 到它那 1.4s 之间的窗口它管不到。
+    try { VV._nextRun = (VV._nextRun || 0) + 1; } catch (eNR) {}
+    // 原地换集的「重扫窗口」也必须收掉：否则定时器会在新播放器打开后继续扫，
+    // 扫到候选又调一次 openPlayer，把用户刚选的源顶掉。
+    try { if (typeof vvEpGoAbort === 'function') vvEpGoAbort(); } catch (eGA) {}
     // opts.epNum / opts.epTitle：由「下一集」和选集原地换集传进来的集号与集名。
     // 原地换集时 location 和页面 DOM 都还停在原来那一集，没有任何东西会自己更新，
     // 标题栏与选集面板的当前集高亮只能靠这两个值。不传 = 普通打开，清掉旧集号。
@@ -2717,6 +2998,14 @@ function openPlayer(item, opts) {
     // 先把话放出去：别的页签收到就交还解码器。Android 的硬件解码器是设备级的，
     // 不打招呼的话，多开几个视频页就会轮到"分片能下、就是不出画"。
     try { vvRequestPeerRelease(); } catch (ePR) {}
+    // 旧 VV.active 的 hls 实例必须**在换掉引用之前**销毁。vvLoadMedia 开头的 vvKillMedia
+    // 读的是新的 VV.active（hls 还是 null），旧实例会被漏掉：继续后台拉分片、Worker 不释放，
+    // 两个实例还会同时监听同一个 <video>（ended / seeking 都被旧实例处理）。
+    // 连续原地换集就是「越播越慢」，最后弹「解码器不够用」。
+    if (VV.active && (VV.active.hls || VV.active._inst)) {
+        try { vvKillMedia(); } catch (eKM) {}
+        try { vvKillAllHls(); } catch (eKA) {}
+    }
     VV.active = {
         item: item,
         url: item.url,
@@ -3630,8 +3919,14 @@ function vvArmStartWatchdog(delay) {
                 // 而请求其实还挂着、数据也还在来——那正是"慢"。
                 // 真拉不动的，hls.js 会给出 fatal，走它自己的错误分支；看门狗这边
                 // 还有弱证据 45s / 总上限 120s 兜底，不会无限等。
-                var dead = code >= 400;
-                var flow = dead ? 0 : vvNetFlow(act, nowMs);
+                // 先算流量证据再判死。_lastHttpCode 是「最后一次见到的状态码」的粘性值，
+                // 只在非致命错误里写、成功后不清零：起播阶段只要出现一个 4xx（变体探测、
+                // 加密 key、某个分片），旧逻辑就 dead=true → flow 强制成 0 → keep 必然为
+                // false，哪怕 6 秒内还有分片到账也会弹「这个视频源播不了」。
+                // 现在要求「3 秒内出现过 4xx」且「这段时间没有任何字节到账」才算源站拒绝。
+                var flow = vvNetFlow(act, nowMs);
+                var fresh = code >= 400 && (nowMs - (act._lastHttpCodeAt || 0)) < 3000;
+                var dead = fresh && flow === 0;
                 var strong = flow >= 2;
                 // 有没有确认过"链路是通的"：收到过字节、或元数据已经解析出来。
                 // 通了的按 VV_WDOG_NET_S 等，完全没动静的按 VV_WDOG_WEAK_S 判死。
@@ -4192,6 +4487,7 @@ function vvLoadMedia(item) {
         VV.active._buffering = false;
         VV.active._sawFrame = false;
         VV.active._lastHttpCode = 0;
+        VV.active._lastHttpCodeAt = 0;
         VV.active._blobOnly = false;
         VV.active._netFail = 0;
         try { clearTimeout(VV.active._seekModeTimer); } catch (eSM) {}
@@ -4397,10 +4693,14 @@ function vvLoadMedia(item) {
                     } catch (eLE) {}
                     try {
                         if (!data.fatal) {
-                            // 记录最近一次 HTTP 状态，供失败卡片判断"是 403 还是网络问题"
+                            // 记录最近一次 HTTP 状态，供失败卡片判断"是 403 还是网络问题"。
+                            // 音轨 / 字幕清单的 4xx 不算主源被拒：hls.js 会继续用别的档位正常播，
+                            // 把它记进 _lastHttpCode 会让起播看门狗把整条流误判成已死。
                             try {
-                                if (data.response && data.response.code && VV.active) {
+                                var sideTrack = /audioTrack|subtitleTrack/i.test(String(data.details || ''));
+                                if (!sideTrack && data.response && data.response.code && VV.active) {
                                     VV.active._lastHttpCode = data.response.code;
+                                    VV.active._lastHttpCodeAt = Date.now();
                                 }
                             } catch (eC0) {}
                             // 只在完全没有画面数据时轻推一下；seek 过程中不要反复 startLoad 打断分片加载
@@ -4411,6 +4711,14 @@ function vvLoadMedia(item) {
                         // 重试再多次也不会好，直接给失败卡片，别让用户对着黑屏等
                         var hc = 0;
                         try { hc = (data.response && data.response.code) || 0; } catch (eC1) {}
+                        // fatal 的 4xx/5xx 也要落账：否则看门狗拿到的 code 恒为 0，
+                        // 既判不出「源站拒绝」，失败文案也只能是那句通用的「长时间没有拿到画面数据」。
+                        try {
+                            if (hc && VV.active && !/audioTrack|subtitleTrack/i.test(String(data.details || ''))) {
+                                VV.active._lastHttpCode = hc;
+                                VV.active._lastHttpCodeAt = Date.now();
+                            }
+                        } catch (eC2a) {}
                         if (hc === 403 || hc === 401) {
                             try { if (VV.active) VV.active._lastHttpCode = hc; } catch (eC2) {}
                             vvShowErr('源站返回 HTTP ' + hc + '，拒绝第三方播放。这类站点的播放地址常是一次性鉴权的，被页面播放器用掉后无法复用。可以点「外部播放器」试试，或直接在页面里播放。', '这个视频源播不了');
@@ -5062,6 +5370,10 @@ function vvHideCS() {
 function closePlayer() {
     // 每一步独立 try：任何一步抛错都不能影响后面的清理，
     // 否则页面会被"冻住"（overflow:hidden + 全屏播放器层），看起来像整个浏览器坏了。
+    // 播放器退场也要作废「下一集」的异步结果与原地换集的重扫定时器：
+    // 它们晚回来会对着已经关掉的播放器再 openPlayer 一次（界面自己弹回来）。
+    try { VV._nextRun = (VV._nextRun || 0) + 1; } catch (eNR) {}
+    try { if (typeof vvEpGoAbort === 'function') vvEpGoAbort(); } catch (eGA) {}
     try { vvFlushLazy(); } catch (e1) {}
     try { vvSaveNow(); } catch (e2) {}
     try { vvStopWatchdog(); } catch (e3) {}
@@ -5798,14 +6110,28 @@ function vvOnEnded() {
             vvToast('连播下一集...');
             var nx = VV.active.nextItem;
             var nxNum = (VV.active.nextEp && VV.active.nextEp.num >= 0) ? VV.active.nextEp.num : -1;
+            // 闭包抓这一集的 VV.active：这 600ms 里用户可能已经换了集 / 关了播放器，
+            // 只查 playerActive 会把旧那一集的地址播到新那一集上
+            var act = VV.active;
             setTimeout(function () {
+                if (VV.active !== act) return;
+                if (VV.active && VV.active._nextBusy) return;   // 取页途中，别叠一次换源
                 // 集号一起带过去：标题栏和选集高亮靠它，不带就会退回文件名
                 if (VV.playerActive) vvNextPlay(nx, nxNum, '');
             }, 600);
             return;
         }
+        // 跨页选集也必须留在播放器里换集：以前走 vvNavNext() → location.href，
+        // 整个站点重新加载一遍（广告、首屏脚本、播放器重建），违反「下一集不跳页」这条红线。
+        // vvNextFromPage 已经覆盖同文档 hash / JS 切集元素 / 跨页取页三条路。
         if (VV.cfg.autoplayNext && VV.active && VV.active.nextPage) {
-            vvNavNext();
+            vvNextFromPage(VV.active.nextPage, VV.active.nextEp);
+            return;
+        }
+        // 站点用 JS 原地切集、元素上没有可跳地址：连播也要自动接上，
+        // 否则这类站点开了连播播完就停在片尾
+        if (VV.cfg.autoplayNext && VV.active && VV.active.nextEp && VV.active.nextEp.kind === 'el') {
+            vvEpGoElement(VV.active.nextEp, null);
             return;
         }
         vvToast('播放结束');
@@ -5846,6 +6172,38 @@ function vvBumpNum(info, add) {
         return info.base.slice(0, info.pos) + s + info.base.slice(info.pos + info.len);
     } catch (e) {}
     return null;
+}
+
+// 媒体直链的「下一集」地址：把集号那处数字 +add，保留原来的零填充宽度。
+// 必须走 vvEpNumLocate（和 vvEpMediaNum 同一套三档规则），不能用 vvNumInfo：
+// 后者取 path 里最后一段数字，ep1.mp4 读成 4（来自 mp4）、x.m3u8 读成 8，
+// 于是去探测 ep1.mp5 / x.m3u9 —— 必然 404，按钮被白白收起。
+// 认不出集号就返回 null：宁可没有下一集，也不能指到一条不存在的地址上。
+function vvEpBumpUrl(url, add) {
+    try {
+        var hit = vvEpNumLocate(url);
+        if (!hit) return null;
+        var n = hit.num + add;
+        if (!(n >= 0)) return null;
+        var s = String(n);
+        while (s.length < hit.len) s = '0' + s;
+        return hit.base.slice(0, hit.pos) + s + hit.base.slice(hit.pos + hit.len);
+    } catch (e) {}
+    return null;
+}
+
+// 选集表里「当前集的下一集」：首选当前集 + 1；缺号时（第 3 集被下架、只有 1/2/4/5）
+// 退一步取「比当前集大的最小集号」，那才是用户想接着看的那一集。
+// 认不出当前集（cur < 0）时不猜，否则会跳到第 1 集。
+function vvEpPickNext(list, cur) {
+    if (!list || !list.length || !(cur >= 0)) return null;
+    for (var i = 0; i < list.length; i++) if (list[i].num === cur + 1) return list[i];
+    var nx = null;
+    for (var j = 0; j < list.length; j++) {
+        var n = list[j].num;
+        if (n > cur && (!nx || n < nx.num)) nx = list[j];
+    }
+    return nx;
 }
 
 function vvTemplize(u) {
@@ -5897,65 +6255,57 @@ function vvFindNext() {
         var curO = (VV._curEp && VV._curEp.num >= 0) ? VV._curEp.num : -1;
         try { eps = vvEpisodesScan(curO >= 0); } catch (eE) { eps = null; }
         if (eps && (eps.current || curO >= 0)) {
-            var epList = null, epCur = -1;
             // 当前集以播放器实际在播的那一集为准：URL / DOM 选中态都还停在原来那一集
-            if (curO >= 0 && eps.page.length) {
-                epList = eps.page;
-                var hitP = vvEpNumInCands(curO, eps.page);
-                epCur = hitP >= 0 ? hitP : curO;
-            } else if (curO >= 0 && eps.media.length) {
-                epList = eps.media;
-                var hitM = vvEpNumInCands(curO, eps.media);
-                epCur = hitM >= 0 ? hitM : curO;
-            } else if (eps.current && eps.current.page >= 0 && eps.page.length) {
-                epList = eps.page; epCur = eps.current.page;
-            } else if (eps.current && eps.current.media >= 0 && eps.media.length) {
-                epList = eps.media; epCur = eps.current.media;
-            }
-            if (epList) {
-                // 首选「当前集 + 1」；选集表缺号时（第 3 集被下架、只有 1/2/4/5）
-                // 退一步取「比当前集大的最小集号」，那才是用户想接着看的那一集。
-                // 认不出当前集（epCur < 0）时不猜，否则会跳到第 1 集。
-                var nxEp = null;
-                for (var ei = 0; ei < epList.length; ei++) {
-                    if (epList[ei].num === epCur + 1) { nxEp = epList[ei]; break; }
+            var epCur = -1;
+            if (curO >= 0) epCur = curO;
+            else if (eps.current && eps.current.page >= 0) epCur = eps.current.page;
+            else if (eps.current && eps.current.media >= 0) epCur = eps.current.media;
+            if (epCur >= 0 && (eps.page.length || eps.media.length)) {
+                // media 优先于 page：直链换源不跳页、不用取回那一页 HTML，是三条路里最快的。
+                // 以前 page 恒优先，命中不到时也不回退 media，白白丢掉能原地换源的机会。
+                var nxM = vvEpPickNext(eps.media, epCur);
+                if (nxM && nxM.kind === 'media' && nxM.item) {
+                    VV.active.nextItem = { url: nxM.item.url, type: nxM.item.type, name: nxM.item.name };
+                    VV.active.nextEp = nxM;
+                    vvShowNext(true);
+                    return;
                 }
-                if (!nxEp && epCur >= 0) {
-                    for (var ej = 0; ej < epList.length; ej++) {
-                        var n2 = epList[ej].num;
-                        if (n2 > epCur && (!nxEp || n2 < nxEp.num)) nxEp = epList[ej];
-                    }
-                }
-                if (nxEp) {
-                    if (nxEp.kind === 'page' && nxEp.href) {
-                        VV.active.nextPage = nxEp.href;
-                        VV.active.nextEp = nxEp;
+                var nxP = vvEpPickNext(eps.page, epCur);
+                if (nxP) {
+                    if (nxP.kind === 'page' && nxP.href) {
+                        VV.active.nextPage = nxP.href;
+                        VV.active.nextEp = nxP;
                         vvShowNext(true);
                         return;
                     }
-                    if (nxEp.kind === 'media' && nxEp.item) {
-                        VV.active.nextItem = { url: nxEp.item.url, type: nxEp.item.type, name: nxEp.item.name };
-                        VV.active.nextEp = nxEp;
+                    if (nxP.kind === 'media' && nxP.item) {
+                        VV.active.nextItem = { url: nxP.item.url, type: nxP.item.type, name: nxP.item.name };
+                        VV.active.nextEp = nxP;
                         vvShowNext(true);
                         return;
                     }
                     // 站点用 JS 原地切集、没有可跳地址的元素：按钮照常显示，
                     // 点下去由 vvGoNext 替用户点那个元素再重新嗅探（见 vvNextFromPage 第 2 条）
-                    if (nxEp.kind === 'el') {
-                        VV.active.nextEp = nxEp;
+                    if (nxP.kind === 'el') {
+                        VV.active.nextEp = nxP;
                         vvShowNext(true);
                         return;
                     }
                 }
+                // 选集表可信地认出了当前集，表里却没有更大的集号：末集 / 只有一集 / 缺号到顶。
+                // 这时必须直接收手 —— 再往下走「媒体数字 +1」「页面链接 ±1」那些兜底，
+                // 只会在末集上挑出上一集，或者去探测一条不存在的地址，按钮闪一下又收起。
+                return;
             }
         }
         var item = VV.active.item;
         var cands = [];
-        var mi = vvNumInfo(item.url);
-        if (mi && parseInt(mi.num, 10) > 0 && mi.num < 900) {
+        // 媒体兜底：先按同一套三档规则认集号，认不出就不猜（不产生 media 候选）
+        var mNum = (item && item.url) ? vvEpMediaNum(item.url) : null;
+        if (mNum !== null && mNum > 0 && mNum < 900) {
             for (var k = 1; k <= 2; k++) {
-                var nu = vvBumpNum(mi, k);
-                if (nu) cands.push({ url: nu, via: 'media', num: mi.num + k });
+                var nu = vvEpBumpUrl(item.url, k);
+                if (nu) cands.push({ url: nu, via: 'media', num: mNum + k });
             }
         }
         try {
@@ -5970,7 +6320,8 @@ function vvFindNext() {
                     var full;
                     try { full = new URL(l, location.href).href; } catch (e2) {}
                     var li = full ? vvNumInfo(full) : null;
-                    if (li && Math.abs(li.num - pi.num) === 1 && vvTemplize(full.split('#')[0]) === pageTem) {
+                    // 必须判方向：只写「差 1」的话，末集会挑出上一集
+                    if (li && li.num === pi.num + 1 && vvTemplize(full.split('#')[0]) === pageTem) {
                         cands.push({ url: full, via: 'page', num: li.num, el: links[i] });
                         break;
                     }
@@ -5978,25 +6329,33 @@ function vvFindNext() {
             }
         } catch (e3) {}
         if (!cands.length) return;
-        var cand = cands[0];
-        if (cand.via === 'page') {
-            VV.active.nextPage = cand.url;
-            VV.active.nextEp = { kind: 'page', num: cand.num, label: '', href: cand.url, el: cand.el || null };
-            vvShowNext(true);
-            return;
-        }
-        vvProbeUrl(cand.url, VV.active.item.type === 'HLS', function (ok) {
+        // 候选按优先级逐个试到成功为止：以前只试 cands[0]，cands[1] / [2] 是死代码，
+        // 第一条探测失败按钮就收起来了。page 候选不需要探测，命中即写 nextPage。
+        var tryCand = function (idx) {
             if (run !== VV._nextRun || !VV.active) return;   // 换过集了，这次结果作废
-            if (ok) {
-                VV.active.nextItem = { url: cand.url, type: VV.active.item.type, name: VV.active.item.name };
-                VV.active.nextEp = { kind: 'media', num: cand.num, label: '', href: cand.url };
+            if (idx >= cands.length) return;                // 全部失败：保持按钮收起
+            var cand = cands[idx];
+            if (cand.via === 'page') {
+                VV.active.nextPage = cand.url;
+                VV.active.nextEp = { kind: 'page', num: cand.num, label: '', href: cand.url, el: cand.el || null };
                 vvShowNext(true);
-            } else {
+                return;
+            }
+            vvProbeUrl(cand.url, VV.active.item.type === 'HLS', function (ok) {
+                if (run !== VV._nextRun || !VV.active) return;
+                if (ok) {
+                    VV.active.nextItem = { url: cand.url, type: VV.active.item.type, name: VV.active.item.name };
+                    VV.active.nextEp = { kind: 'media', num: cand.num, label: '', href: cand.url };
+                    vvShowNext(true);
+                    return;
+                }
                 // 探测失败：按钮必须收起来。开头已经收过一次，但探测是异步的，
                 // 这期间若用户又换了一次源，vvFindNext 可能已经重跑过并显示了按钮
                 try { if (!VV.active.nextItem && !VV.active.nextPage) vvShowNext(false); } catch (eP) {}
-            }
-        });
+                tryCand(idx + 1);
+            });
+        };
+        tryCand(0);
     } catch (e) {}
 }
 
@@ -6046,6 +6405,7 @@ function vvGoNext() {
 // 标题不传「第N集」这种格子文本：拼起来会变成「第 6 集 · 第6集」。
 function vvNextPlay(item, num, title) {
     try {
+        vvNextDiag('nextPlay', (item && item.url) || '');
         var n = (num >= 0) ? num : -1;
         if (n < 0) { var mn = vvEpMediaNum(item && item.url); n = (mn === null || mn === undefined) ? -1 : mn; }
         openPlayer(item, { epNum: n >= 0 ? n : 0, epTitle: title || '' });
@@ -6053,8 +6413,19 @@ function vvNextPlay(item, num, title) {
     } catch (e) {}
 }
 
+// 跨页取页的失败点很多（取页 / 解析 / 探测 / 换源），只给一条 toast 事后没法定位。
+// 在 VV 上留一条滚动诊断（不参与业务），测试台把它一起上报。
+function vvNextDiag(step, detail) {
+    try {
+        var a = (VV._nextDiag = VV._nextDiag || []);
+        a.push({ step: step, detail: String(detail === undefined || detail === null ? '' : detail), t: Date.now() });
+        if (a.length > 20) a.shift();
+    } catch (e) {}
+}
+
 function vvNextFromPage(url, ep) {
     try {
+        vvNextDiag('fromPage', url);
         var here = location.href.split('#')[0];
         var goBase = String(url).split('#')[0];
         // 1) 同文档选集（#ep=6 / #/play/6）：站点自己会换片，只要把地址交过去，
@@ -6069,13 +6440,18 @@ function vvNextFromPage(url, ep) {
         }
         VV.active._nextBusy = true;
         vvToast('正在取下一集…');
+        // 取页最长 15s。这期间用户可能已经换集或关掉播放器，
+        // 只查 !VV.active 会把旧那一集的结果写到新那一集的 VV.active 上
+        var act = VV.active;
         vvFetchNextMedia(url, function (hit, info) {
-            try { if (VV.active) VV.active._nextBusy = false; } catch (e0) {}
-            if (!VV.active) return;   // 取页途中被关掉了
+            try { act._nextBusy = false; } catch (e0) {}
+            if (VV.active !== act) return;   // 换过集了 / 取页途中被关掉了
             if (!hit) {
+                vvNextDiag('miss', (info && info.err) || 'no-media');
                 vvToast('没能取到下一集的视频地址，可在「选集」里换集', true);
                 return;
             }
+            vvNextDiag('hit', hit.url);
             var num = (ep && ep.num >= 0) ? ep.num : -1;
             var title = (info && info.title) || '';
             vvNextPlay({ url: hit.url, type: hit.type, name: title }, num, title);
@@ -6094,6 +6470,7 @@ function vvFetchNextMedia(pageUrl, cb) {
     function fin(hit, info) {
         if (done) return;
         done = true;
+        vvNextDiag('fetchFin', hit ? hit.url : ((info && info.err) || 'no-media'));
         try { clearTimeout(timer); } catch (e) {}
         try { cb(hit, info || {}); } catch (e2) {}
     }
@@ -6101,8 +6478,10 @@ function vvFetchNextMedia(pageUrl, cb) {
     timer = setTimeout(function () { fin(null, { err: 'timeout' }); }, 15000);
     vvHttpGet(pageUrl, function (html) {
         if (!html) { fin(null, { err: 'http' }); return; }
+        vvNextDiag('pageHtml', String(html).length);
         var info = vvNextPageInfo(html, pageUrl);
         var list = vvMediaFromHtml(html, pageUrl);
+        vvNextDiag('pageMedia', list.length);
         if (list.length) { vvProbeMediaList(list, 0, function (hit) { fin(hit, info); }); return; }
         var ifr = vvIframeFromHtml(html, pageUrl);
         if (!ifr) { fin(null, info); return; }
@@ -9895,7 +10274,12 @@ function vvEpTemplate(u) {
             segs[i] = seg.replace(/\d+/g, '#');
         }
     }
-    var path = segs.join('/');
+    return vvEpJoinKeys(segs.join('/'), s, q);
+}
+
+// query 只留键名：token / 时间戳 / 签名这类值每次请求都不同，
+// 留着会把同一集拆成两个模板。两套模板（ID 模板 / 数字模板）共用这一段。
+function vvEpJoinKeys(path, s, q) {
     if (q < 0) return path;
     var keys = [];
     var parts = s.slice(q + 1).split('&');
@@ -9904,6 +10288,22 @@ function vvEpTemplate(u) {
         if (k && keys.indexOf(k) < 0) keys.push(k);
     }
     return path + '?' + keys.sort().join('&');
+}
+
+// 数字模板：每个路径段里的数字一律换 #，不按长短区分。
+// vvEpTemplate 把「长混合段」整体当一条 ID，是为了不把央视网那种随机 VID 拆成 31 个模板；
+// 代价是 ep1.mp4 / ep10.mp4（seg1.ts / seg10.ts 同理）会被劈成两组：1-9 一组、10 集起另一组，
+// 12 集剧于是只剩 1-9 集，第 9 集起「下一集」直接消失。
+// 所以每个候选同时算两套模板，各自分组后取分高的那组：
+// 随机 VID 靠 ID 模板聚拢，连续编号靠数字模板聚拢，两种站点都不吃亏。
+function vvEpTemplateNum(u) {
+    var s = String(u || '').split('#')[0];
+    var q = s.indexOf('?');
+    var segs = (q >= 0 ? s.slice(0, q) : s).split('/');
+    for (var i = 0; i < segs.length; i++) {
+        if (segs[i]) segs[i] = segs[i].replace(/\d+/g, '#');
+    }
+    return vvEpJoinKeys(segs.join('/'), s, q);
 }
 
 function vvEpSameHost(u) {
@@ -9919,31 +10319,39 @@ function vvEpAbs(raw) {
 
 // 从一组候选里挑「最像选集」的一组：成员数最多，当前页所在模板加权。
 // 同集数只保留第一条（站点常给同一集配多个线路/清晰度链接）。
-function vvEpPickGroup(cands, curTemplate) {
-    var groups = {}, order = [];
-    for (var i = 0; i < cands.length; i++) {
-        var t = cands[i].template;
-        if (!t) continue;
-        if (!groups[t]) { groups[t] = []; order.push(t); }
-        groups[t].push(cands[i]);
-    }
-    var best = null, bestScore = 0;
-    for (var j = 0; j < order.length; j++) {
-        var t2 = order[j];
-        var arr = groups[t2];
-        if (arr.length < 2) continue;
-        var seen = {}, list = [];
-        for (var k = 0; k < arr.length; k++) {
-            var num = arr[k].num;
-            if (seen[num]) continue;
-            seen[num] = 1;
-            list.push(arr[k]);
+// curTems 传 { template, tplNum }：两套模板各自分组、去重、算分，取分高的那一组，
+// 得分相同（都是同一批成员）时先算的那套优先，顺序固定便于复现。
+function vvEpPickGroup(cands, curTems) {
+    var KEYS = ['template', 'tplNum'];
+    var best = [], bestScore = 0;
+    for (var m = 0; m < KEYS.length; m++) {
+        var key = KEYS[m];
+        var curT = curTems ? curTems[key] : '';
+        var groups = {}, order = [];
+        for (var i = 0; i < cands.length; i++) {
+            var t = cands[i][key];
+            if (!t) continue;
+            if (!groups[t]) { groups[t] = []; order.push(t); }
+            groups[t].push(cands[i]);
         }
-        if (list.length < 2) continue;
-        var score = list.length * 2 + (t2 === curTemplate ? 60 : 0);
-        if (score > bestScore) { bestScore = score; best = list; }
+        for (var j = 0; j < order.length; j++) {
+            var t2 = order[j];
+            var arr = groups[t2];
+            if (arr.length < 2) continue;
+            var seen = {}, list = [];
+            for (var k = 0; k < arr.length; k++) {
+                var num = arr[k].num;
+                if (seen[num]) continue;
+                seen[num] = 1;
+                list.push(arr[k]);
+            }
+            // 去重后不足 2 集就不是选集（同一集的多条线路 / 清晰度链接会在这里被刷掉）
+            if (list.length < 2) continue;
+            var score = list.length * 2 + (t2 === curT ? 60 : 0);
+            if (score > bestScore) { bestScore = score; best = list; }
+        }
     }
-    if (!best) return [];
+    if (!best.length) return [];
     best.sort(function (a, b) { return a.num - b.num; });
     return best.slice(0, VV_EP_MAX_CELLS);
 }
@@ -9965,7 +10373,7 @@ function vvEpCollectLinks() {
         if (!full || !vvEpSameHost(full)) continue;   // 外域推荐位不进选集
         out.push({
             kind: 'page', num: num, label: String(num), href: full,
-            template: vvEpTemplate(full), el: a, title: txt.slice(0, 30)
+            template: vvEpTemplate(full), tplNum: vvEpTemplateNum(full), el: a, title: txt.slice(0, 30)
         });
     }
     return out;
@@ -10009,73 +10417,135 @@ function vvEpCollectEls() {
         out.push({
             kind: href ? 'page' : 'el', num: num, label: String(num),
             href: href || '', template: href ? vvEpTemplate(href) : group,
+            tplNum: href ? vvEpTemplateNum(href) : group,
             el: el, title: txt.slice(0, 30)
         });
     }
     return out;
 }
 
-// 媒体直链的集号只从「文件名主干」最后一段数字里取，不能用 vvNumInfo：
+// 媒体直链的集号只从地址里「像集号的那个位置」取，不能用 vvNumInfo：
 // 后者取的是 URL 里最后一个数字，对 ep1.mp4 / ep2.mp4 一律读成 4（扩展名 mp4），
 // 三条不同集会被去重成一条，选集组直接消失。
-// 文件名里没有数字时（?ep=3 / ?num=3 这类把集号放在查询串里的站点），只认明确叫
-// 集号的那几个键；再认不出来就返回 null —— **绝不能按到达顺序编号**：嗅探是异步的，
+//
+// 解析优先级（三档，vvEpBumpUrl 必须走同一套规则，两处保持同步）：
+//   ① 查询串里白名单键的纯数字值 —— search 与 hash 都看（?ep=3、#ep=3、#/play?ep=3）。
+//      白名单分两档：先认明确叫「集」的键（ep/eps/episode/num/ji/e），
+//      再退到 vid/id/play/p —— 大量站点把集号放在 ?vid=3 里，不认整组媒体选集就没了。
+//      值允许 1~4 位（含前导零），?ep=0003 也要认。
+//   ② 文件名主干里最后一段数字（ep10.mp4 → 10；扩展名里的 mp4 / m3u8 不算）。
+//   ③ 最后一个纯数字路径段（/v/3/seg.ts → 3）。
+// 三档都认不出就返回 null —— **绝不能按到达顺序编号**：嗅探是异步的，
 // 到达顺序和集号毫无关系，编出来的「下一集」是随机的一条。
-function vvEpMediaNum(u) {
-    var s = String(u || '').split('#')[0];
-    var path = s.split('?')[0];
-    var file = path.slice(path.lastIndexOf('/') + 1).replace(/\.[a-z0-9]{2,5}$/i, '');
-    var last = null, m, rx = /\d+/g;
-    while ((m = rx.exec(file)) !== null) last = m[0];
-    if (last === null) {
-        var q = s.indexOf('?');
-        if (q >= 0) {
-            var parts = s.slice(q + 1).split('&');
-            for (var i = 0; i < parts.length && i < 12; i++) {
-                var kv = parts[i].split('=');
-                if (!/^(?:ep|eps|episode|num|play|ji|p)$/i.test(kv[0] || '')) continue;
-                var v = kv[1] || '';
-                try { v = decodeURIComponent(v); } catch (e) {}
-                if (/^\d{1,3}$/.test(v)) { last = v; break; }
+// 集号上限 999（vvEpNumInCands 依赖这个上限把年份 / 码率数字挡在外面）。
+var VV_EP_QKEYS = [/^(?:ep|eps|episode|num|ji|e)$/i, /^(?:vid|id|play|p)$/i];
+
+// 定位集号那串数字在原串里的位置：{ num, len, pos, base }。
+// vvEpMediaNum 只读 num；vvEpBumpUrl 靠 pos/len 把同一处数字 +1 并保留零填充宽度。
+function vvEpNumLocate(u) {
+    var s = String(u || '');
+    var hit = null;
+    for (var t = 0; t < VV_EP_QKEYS.length && !hit; t++) hit = vvEpQueryNum(s, VV_EP_QKEYS[t]);
+    if (!hit) hit = vvEpFileNum(s);
+    if (!hit) hit = vvEpDirNum(s);
+    if (!hit) return null;
+    if (!(hit.num >= 0 && hit.num <= 999)) return null;
+    return hit;
+}
+
+// ① 扫 search 与 hash 两段。站点常把查询串塞进 hash（#/play?ep=3），
+// 所以 '?' 在 hash 段内同样是分隔符；只收纯数字值，pos 记的是值在原串里的偏移。
+function vvEpQueryNum(s, keyRx) {
+    var zones = [];
+    var qi = s.indexOf('?'), hi = s.indexOf('#');
+    if (qi >= 0) zones.push([qi + 1, hi > qi ? hi : s.length]);
+    if (hi >= 0) zones.push([hi + 1, s.length]);
+    for (var z = 0; z < zones.length; z++) {
+        var from = zones[z][0], to = zones[z][1];
+        var body = s.slice(from, to);
+        var start = 0;
+        for (var i = 0; i <= body.length; i++) {
+            if (i !== body.length && body[i] !== '&' && body[i] !== '?') continue;
+            var part = body.slice(start, i);
+            var eq = part.indexOf('=');
+            if (eq > 0 && keyRx.test(part.slice(0, eq))) {
+                var v = part.slice(eq + 1);
+                var dv = v;
+                try { dv = decodeURIComponent(v); } catch (e) {}
+                // 解码后长度变了就说明值被百分号编码过，pos/len 对不上，
+                // 宁可不认也不能让 vvEpBumpUrl 改错位置
+                if (/^\d{1,4}$/.test(dv) && dv.length === v.length) {
+                    return { num: parseInt(dv, 10), len: dv.length, pos: from + start + eq + 1, base: s };
+                }
             }
+            start = i + 1;
         }
     }
-    if (last === null) return null;
-    var n = parseInt(last, 10);
-    return (n >= 0 && n <= 999) ? n : null;
+    return null;
+}
+
+// ② 文件名主干里最后一段数字。扩展名（.mp4 / .m3u8 / .ts）里的数字必须排除，
+// 否则 ep1.mp4 会读成 4、x.m3u8 会读成 8。
+function vvEpFileNum(s) {
+    var cut = s.length;
+    var qi = s.indexOf('?'), hi = s.indexOf('#');
+    if (qi >= 0) cut = qi;
+    if (hi >= 0 && hi < cut) cut = hi;
+    var path = s.slice(0, cut);
+    var fileStart = path.lastIndexOf('/') + 1;
+    var file = path.slice(fileStart);
+    var ext = /\.[a-z0-9]{2,5}$/i.exec(file);
+    var stemEnd = ext ? ext.index : file.length;
+    var last = null, m, rx = /\d+/g;
+    while ((m = rx.exec(file)) !== null) {
+        if (m.index + m[0].length > stemEnd) break;
+        last = { num: parseInt(m[0], 10), len: m[0].length, pos: fileStart + m.index, base: s };
+    }
+    return last;
+}
+
+// ③ 最后一个纯数字路径段：集号放在目录里的站点（/v/3/seg.ts）只能靠这一档。
+function vvEpDirNum(s) {
+    var cut = s.length;
+    var qi = s.indexOf('?'), hi = s.indexOf('#');
+    if (qi >= 0) cut = qi;
+    if (hi >= 0 && hi < cut) cut = hi;
+    var segs = s.slice(0, cut).split('/');
+    var off = 0, hit = null;
+    for (var i = 0; i < segs.length; i++) {
+        if (/^\d{1,4}$/.test(segs[i])) hit = { num: parseInt(segs[i], 10), len: segs[i].length, pos: off, base: s };
+        off += segs[i].length + 1;
+    }
+    return hit;
+}
+
+function vvEpMediaNum(u) {
+    var hit = vvEpNumLocate(u);
+    return hit ? hit.num : null;
 }
 
 // 嗅探到的多条直链若呈「同模板不同数字」，本身就是一套选集，点它不用跳页。
 // 排除纯音频 / 音轨清单 / blob 死链，并把 720p、1080p 这类码率数字挡在外面。
+// 分组与页面链接走同一个 vvEpPickGroup：两套模板（ID / 数字）各算一遍取分高的那组，
+// 否则 ep1.mp4 与 ep10.mp4 会被劈成两组、只留下一半集号。
 function vvEpCollectMedia() {
-    var groups = {}, order = [];
+    var cands = [];
     for (var i = 0; i < VV.items.length; i++) {
         var it = VV.items[i];
         if (!it || !it.url || it.type === 'BLOB' || it.type === 'AUDIO') continue;
         if (it.type === 'HLS' && vvLooksLikeAudioHls(it.url)) continue;
         if (/\d{3,4}p(?:\.|_|\/|$)/i.test(it.url)) continue;
-        var t = vvEpTemplate(it.url);
-        if (!groups[t]) { groups[t] = []; order.push(t); }
-        groups[t].push(it);
+        var num = vvEpMediaNum(it.url);
+        // 认不出集号就整条不收。以前这里退回「i + 1」（到达顺序），嗅探是异步的，
+        // 排出来的集号和真实集号无关，「下一集」会指到随机一条上。
+        if (num === null || num < 0 || num > 999) continue;
+        cands.push({
+            kind: 'media', num: num, label: String(num), item: it, href: it.url,
+            template: vvEpTemplate(it.url), tplNum: vvEpTemplateNum(it.url)
+        });
     }
-    var best = [];
-    for (var j = 0; j < order.length; j++) {
-        var arr = groups[order[j]];
-        if (arr.length < 2) continue;
-        var seen = {}, list = [];
-        for (var k = 0; k < arr.length; k++) {
-            var num = vvEpMediaNum(arr[k].url);
-            // 认不出集号就整条不收。以前这里退回「k + 1」（到达顺序），嗅探是异步的，
-            // 排出来的集号和真实集号无关，「下一集」会指到随机一条上。
-            if (num === null || num < 0 || num > 999 || seen[num]) continue;
-            seen[num] = 1;
-            list.push({ kind: 'media', num: num, label: String(num), item: arr[k], href: arr[k].url });
-        }
-        if (list.length > best.length) best = list;
-    }
-    if (best.length < 2) return [];
-    best.sort(function (a, b) { return a.num - b.num; });
-    return best.slice(0, VV_EP_MAX_CELLS);
+    // 媒体组没有「当前页模板」可加权（当前页地址不是媒体地址），传 null 只按成员数取最大的一组
+    return vvEpPickGroup(cands, null);
 }
 
 // 站点给「当前集」加的选中态：优先信 DOM，比从 URL 里猜数字可靠。
@@ -10164,16 +10634,16 @@ function vvEpCurrent(page, media) {
 // 扫描结果缓存 800ms：菜单项要显示集数，紧跟着点开面板不该把 DOM 再遍历两遍。
 function vvEpisodesScan(force) {
     if (!force && VV._epCache && VV._epCache.data && Date.now() - VV._epCache.ts < 800) return VV._epCache.data;
-    var curTem = vvEpTemplate(location.href);
+    var curTems = { template: vvEpTemplate(location.href), tplNum: vvEpTemplateNum(location.href) };
     var links = vvEpCollectLinks();
     var els = vvEpCollectEls();
-    var page = vvEpPickGroup(links, curTem);
+    var page = vvEpPickGroup(links, curTems);
     // 链接组已经能认出选集时，不再混入 JS 元素组，避免同一集出现两格
-    if (!page.length) page = vvEpPickGroup(els, curTem);
+    if (!page.length) page = vvEpPickGroup(els, curTems);
     var media = vvEpCollectMedia();
     var data = {
         page: page, media: media, current: vvEpCurrent(page, media),
-        linkCands: links.length, elCands: els.length, curTemplate: curTem
+        linkCands: links.length, elCands: els.length, curTemplate: curTems.template
     };
     VV._epCache = { ts: Date.now(), data: data };
     return data;
@@ -10225,6 +10695,9 @@ function vvEpisodesClose() {
         if (w) { w.classList.remove('open'); var g = w.querySelector('.vv-ep-grid'); if (g) g.innerHTML = ''; }
     } catch (e) {}
     VV._epOpen = false;
+    // 关播放器 / 关面板都意味着「这一轮切集不要了」：不收掉扫描窗，
+    // 定时器会在 3.6s 后自己把播放器弹回来
+    try { vvEpGoAbort(); } catch (eA) {}
     try { if (ROOT) ROOT.classList.remove('ep-open'); } catch (e2) {}
     // 挑完集把控制栏重新点亮并重新计时，否则用户会觉得「点一下界面全没了」
     try { if (VV.playerActive) vvShowCS(); } catch (e3) {}
@@ -10332,6 +10805,17 @@ function vvEpisodesOpen() {
     try { if (VV.playerActive) vvShowCS(); } catch (e2) {}
 }
 
+// 中止挂起的「原地切集」扫描窗：清定时器 + 关嗅探窗口 + 世代 +1。
+// 定时器以前是 vvEpGoElement 的局部变量：窗口开着的时候用户关掉播放器，它照跑，
+// 末尾无条件 openPlayer 把播放器自己弹回来；连点几个集时多个定时器叠加，
+// 先结束的那个 vvSniffBoost(false) 还会把别人的嗅探窗口关掉。
+// 句柄挂到 VV._epGoTimer，openPlayer / closePlayer / 关选集面板都会调它。
+function vvEpGoAbort() {
+    try { if (VV._epGoTimer) { clearInterval(VV._epGoTimer); VV._epGoTimer = null; } } catch (e) {}
+    try { vvSniffBoost(false); } catch (e2) {}
+    VV._epGoGen = (VV._epGoGen || 0) + 1;
+}
+
 // 原地切集：站点用 JS 切集（点一下元素），或只换 URL 锚点（hashchange）。
 // 两者都不会整页刷新，只能靠重新嗅探拿到新一集的视频地址。
 //
@@ -10340,8 +10824,13 @@ function vvEpisodesOpen() {
 // 以前只等 1.5s 扫一次，且 MO / 资源计时在播放态全停，XHR 拉出来的 m3u8 根本扫不到，
 // 真机表现就是「页面没吐出新的视频地址」。
 function vvEpGoElement(ep, hashUrl) {
-    var before = [];
-    for (var i = 0; i < VV.items.length; i++) before.push(VV.items[i].url);
+    // 连点多个集：先把上一轮挂着的窗口收掉，否则两轮定时器叠加，
+    // 先结束的那轮会把后一轮的嗅探窗口关掉
+    vvEpGoAbort();
+    var gen = VV._epGoGen;
+    // 进入时播放器是不是开着的。「只换锚点」的选集会先关播放器再交给站点切集，
+    // 那种情况要等它切完再开；只有「进来时开着、现在没了」才是用户自己关掉了。
+    var wasActive = !!VV.playerActive;
     if (VV.cfg.epAutoPlay) vvSet('autoNextLast', { ts: Date.now(), why: 'ep', num: ep.num });
     if (hashUrl) {
         try { location.href = hashUrl; } catch (e) {}
@@ -10351,26 +10840,46 @@ function vvEpGoElement(ep, hashUrl) {
     vvToast('已切到第 ' + ep.num + ' 集，正在找新的视频地址…', true);
     try { vvSniffBoost(true); } catch (eB) {}
     var tries = 0;
-    var timer = setInterval(function () {
+    // 句柄同时留在局部：回调里只清自己这一把，绝不能 clearInterval(VV._epGoTimer)——
+    // 万一旧窗口的回调晚到一步，那时 VV._epGoTimer 已经是新窗口的定时器了
+    var timer = VV._epGoTimer = setInterval(function () {
+        // 世代变了（又点了一集 / openPlayer / closePlayer 调过 vvEpGoAbort），
+        // 或用户在窗口里把播放器关掉了：这一轮作废，绝不能再 openPlayer 把播放器弹回来
+        if (gen !== VV._epGoGen || (wasActive && !VV.playerActive)) {
+            try { clearInterval(timer); } catch (eT0) {}
+            if (VV._epGoTimer === timer) VV._epGoTimer = null;
+            return;
+        }
         tries++;
         try { vvScanDOM(); vvScanPerf(); } catch (e1) {}
-        var cand = null;
+        // 候选判据不能是「URL 不在切集前的快照里」：站点预载了全部集地址、
+        // 或 A→B→A 回看上一集时，页面根本吐不出「新」地址，恒报「没吐出新的视频地址」。
+        // 真正的要求只有一条：不能是当前正在播的那条。
+        var curUrl = (VV.active && VV.active.url) || '';
+        var pick = null, loose = null;
         for (var j = 0; j < VV.items.length; j++) {
             var it = VV.items[j];
-            if (!it || it.type === 'BLOB' || it.type === 'AUDIO') continue;
+            if (!it || !it.url) continue;
+            if (it.type === 'BLOB' || it.type === 'AUDIO') continue;
             if (it.type === 'HLS' && vvLooksLikeAudioHls(it.url)) continue;
-            if (before.indexOf(it.url) >= 0) continue;
-            cand = it; break;
+            if (it.url === curUrl) continue;
+            // 集号对得上就是这一集，站点换片再慢也可以立刻采用
+            if (vvEpMediaNum(it.url) === ep.num) { pick = it; break; }
+            if (!loose) loose = it;
         }
-        if (!cand && tries < 4) return;      // 再等一轮（合计约 3.6s）
+        // 认不出集号时不能抢第一条：第一轮扫到的往往是广告 / 预览 mp4（rank 0 优先于 HLS），
+        // 至少跑满 2 轮等正片地址到齐再采用
+        if (!pick && tries >= 2) pick = loose;
+        if (!pick && tries < 4) return;      // 再等一轮（合计约 3.6s）
         try { clearInterval(timer); } catch (eT) {}
+        if (VV._epGoTimer === timer) VV._epGoTimer = null;
         try { vvSniffBoost(false); } catch (eB2) {}
         // 没跳页的话，这条续播标记不能留着，否则下次刷新页面会莫名自动播
         try { vvDel('autoNextLast'); } catch (e2) {}
-        if (!cand) { vvToast('页面没吐出新的视频地址，可点「刷新」再扫一次', true); return; }
+        if (!pick) { vvToast('页面没吐出新的视频地址，可点「刷新」再扫一次', true); return; }
         // 集号跟着 openPlayer 一起带过去：标题栏和选集高亮都靠它，
         // 这里再单独 vvSetTitle 会把 vvPageTitle 的转义再过一遍
-        try { openPlayer(cand, { epNum: ep.num }); } catch (e3) {}
+        try { openPlayer(pick, { epNum: ep.num }); } catch (e3) {}
     }, 900);
 }
 

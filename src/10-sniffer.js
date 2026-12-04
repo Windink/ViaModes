@@ -79,34 +79,76 @@ XMLHttpRequest.prototype.send = function () {
     return VvOfSend.apply(self, arguments);
 };
 
+// 靠 body 魔数认清单：接口直接返回清单文本、URL 不带 .m3u8、Content-Type 是 text/plain 或
+// application/json 时，vvResolve 返回 null，后面的 vvScanText 预检（找扩展名）也过不去，整条漏掉。
+// 只有 #EXTM3U / #EXT-X- 前缀能确证这是 HLS，放宽扩展名或 Content-Type 一定误报。
+function vvNoteManifestBody(text, url) {
+    try {
+        var t = text || '';
+        if (t.indexOf('#EXTM3U') !== 0 && t.indexOf('#EXT-X-') !== 0) return false;
+        var it = vvHlsItemFromUrl(url);
+        if (!it) return false;
+        // 先 note 再 push：媒体清单若落在已知主清单目录下，note 会把它记成变体，
+        // 随后的 push 就能按变体直接拒绝，避免先入列表再删掉时角标多跳一次。
+        try { vvNoteHlsBody(it, t, url); } catch (eH) {}
+        vvPushItem(it);
+        return true;
+    } catch (e) { return false; }
+}
+
 function vvOnXhr(xhr) {
     try {
+        // 状态码先判：站点换集时常并发探测多条线路，404/403 的死地址照样走到这里，
+        // vvPushItem 只按 URL 去重，先到的坏地址会占位、甚至挤掉好的那条。
+        // 2xx（含 204/206）照常处理；status === 0（file:// 等拿不到状态码的场景）保持原行为。
+        var st = 0;
+        try { st = Number(xhr.status) || 0; } catch (eS) {}
+        if (st >= 400) return;
+
         var rt = xhr.responseType;
-        if (rt && rt !== 'text' && rt !== 'json' && rt !== '') return;
+        // responseType 守卫只用来保护 responseText / body 读取，不能挡在判定前面：
+        // URL 与 Content-Type 都不依赖 responseType，而站点自己的播放器常把 m3u8 用
+        // arraybuffer / blob 拉走，守卫在前面就等于这类片源整条不登记。
+        var textOk = !rt || rt === 'text' || rt === '';
         var ct = '';
         var len = 0;
         try { ct = (xhr.getResponseHeader && xhr.getResponseHeader('Content-Type')) || ''; } catch (eC) {}
         try { len = Number(xhr.getResponseHeader && xhr.getResponseHeader('Content-Length')) || 0; } catch (eL) {}
-        var r = vvResolve(xhr._vvUrl || '', ct);
+        var reqUrl = xhr._vvUrl || '';
+        var r = vvResolve(reqUrl, ct);
+        var suspended = vvSniffSuspended();
         if (r) {
             // URL 本身就认出来了：只有 HLS 清单需要读 body（要挑码率），其余不必读。
-            if (r.type === 'HLS') {
-                try { vvNoteHlsBody(r, xhr.responseText || '', xhr.responseURL || xhr._vvUrl); } catch (eH) {}
+            // 挂起（播放中）时连这次读取也省掉，arraybuffer/blob 拿不到文本同样跳过 body，
+            // 两种情况都仍然入列表——一眼能认出的 m3u8 不能漏。
+            if (r.type === 'HLS' && textOk && !suspended) {
+                var hlsTxt = '';
+                try { hlsTxt = xhr.responseText || ''; } catch (eT) {}
+                try { vvNoteHlsBody(r, hlsTxt, xhr.responseURL || reqUrl); } catch (eH) {}
             }
             vvPushItem(r);
             return;
         }
+        // 播放中挂起：跳过 body 读取与正文扫描，把 CPU 让给解码；嗅探窗口内自动恢复完整路径。
+        if (suspended) return;
         // 没认出来，才需要读 body 找线索。但先过闸门：
         // JS/CSS/HTML 这类大响应读了纯属浪费（见 vvWantBody 注释）。
         if (rt === 'json') {
-            if (xhr.response && vvWantBody(ct || 'application/json', len, xhr._vvUrl)) {
+            if (xhr.response && vvWantBody(ct || 'application/json', len, reqUrl)) {
                 vvScanText(JSON.stringify(xhr.response), 'api');
             }
             return;
         }
-        if (!vvWantBody(ct, len, xhr._vvUrl)) return;
-        var txt = xhr.responseText;
-        if (txt && txt.length < 600000) vvScanText(txt, null);
+        if (!textOk) return;
+        var txt = '';
+        try { txt = xhr.responseText || ''; } catch (eT2) {}
+        if (!txt) return;
+        // 魔数闸门比 vvWantBody 宽：responseText 在 XHR 里已经物化，没有 clone/流复制成本，
+        // 所以只要 len 不超过 VV_BODY_MAX 就读一次做 #EXTM3U 前缀检查。
+        // 少了这一步，"接口直接吐清单文本、URL 无扩展名、Content-Type 是 text/plain" 的源全漏。
+        if (len <= VV_BODY_MAX && vvNoteManifestBody(txt, xhr.responseURL || reqUrl)) return;
+        if (!vvWantBody(ct, len, reqUrl)) return;
+        if (txt.length < 600000) vvScanText(txt, null);
     } catch (e) {}
 }
 
@@ -124,15 +166,23 @@ if (typeof VvOfFetch === 'function') {
         if (inputUrl) {
             p.then(function (resp) {
                 try {
+                    // 状态码先判：站点换集时并发探测多条线路，404/403 的死地址照样 resolve 成功，
+                    // vvPushItem 只按 URL 去重，先到的坏地址会占位/挤掉好的那条。
+                    // status === 0（opaque 响应 / file:// 等拿不到状态码）保持原行为。
+                    var st = 0;
+                    try { st = Number(resp && resp.status) || 0; } catch (eS) {}
+                    if (st !== 0 && (st >= 400 || (resp && resp.ok === false))) return;
                     var ct = '';
                     try { ct = resp.headers.get('Content-Type') || ''; } catch (e2) {}
                     var len = 0;
                     try { len = Number(resp.headers.get('Content-Length')) || 0; } catch (e3) {}
                     var url = (resp && resp.url) || inputUrl;
+                    var suspended = vvSniffSuspended();
                     var r = vvResolve(url, ct);
                     if (r) {
                         // 清单要读 body 才能挑码率；其余类型 URL 已经说明一切，不必读。
-                        if (r.type === 'HLS') {
+                        // 挂起时连 clone 都省掉：clone() 是流复制 + 全量缓冲，和解码抢 CPU。
+                        if (r.type === 'HLS' && !suspended) {
                             try {
                                 resp.clone().text().then(function (t) {
                                     try { vvNoteHlsBody(r, t, url); } catch (eH) {}
@@ -147,11 +197,18 @@ if (typeof VvOfFetch === 'function') {
                         if (r2) vvPushItem(r2);
                         return;
                     }
+                    // 播放中挂起：跳过 body clone 与正文扫描。上面"一眼能认出的 m3u8"已经登记，
+                    // 嗅探窗口（vvSniffBoost）打开时自动恢复完整路径。
+                    if (suspended) return;
                     // 闸门必须在 clone 之前：clone() 本身就是一次流复制 + 全量缓冲，
                     // "先读了再看有没有用"等于把代价付完了才决定不读。
+                    // 魔数判定也在闸门之后：fetch 没有已物化的文本，读 body 就得付 clone 的代价。
                     if (!vvWantBody(ct, len, url)) return;
                     resp.clone().text().then(function (t) {
-                        if (t && t.length < 600000) vvScanText(t, null);
+                        try {
+                            if (vvNoteManifestBody(t, url)) return;
+                            if (t && t.length < 600000) vvScanText(t, null);
+                        } catch (eT) {}
                     }).catch(function () {});
                 } catch (e1) {}
             }, function () {});
@@ -338,6 +395,11 @@ function vvStartDomScan() {
 var vvPerfCursor = 0;
 var vvPerfSeen = {};
 var vvPerfTimer = null;
+// 资源条目数组的缓存。getEntriesByType('resource') 每次调用都会重新分配整份数组，
+// 广告页上几千条资源时，光这次分配就够主线程喝一壶；PerformanceObserver 触发
+// （有新资源到达）或上一轮没取到东西时才重新取。
+var vvPerfEntries = null;
+var vvPerfDirty = true;
 
 function vvScanPerf(limit) {
     try {
@@ -345,7 +407,14 @@ function vvScanPerf(limit) {
         if (vvSniffSuspended()) return 0; // 播放中挂起资源计时扫描（原地换集的窗口内除外）
         var perf = window.performance || (typeof performance !== 'undefined' ? performance : null);
         if (!perf || typeof perf.getEntriesByType !== 'function') return 0;
-        var entries = perf.getEntriesByType('resource');
+        var entries = vvPerfEntries;
+        // 没有 PerformanceObserver 的旧 WebView 里没人置脏标记，缓存只会让"刷新/换集"时的
+        // 补扫永远读到旧快照，这种环境直接每次重取（本来也没有 PO 回调可依赖）。
+        if (!entries || !entries.length || vvPerfDirty || !VV._perfObs) {
+            entries = perf.getEntriesByType('resource');
+            vvPerfEntries = entries || null;
+            vvPerfDirty = false;
+        }
         if (!entries || !entries.length) return 0;
         // 资源条目是累积列表；用游标分批处理，避免广告页几千条资源卡住主线程
         if (vvPerfCursor > entries.length) vvPerfCursor = 0;
@@ -381,13 +450,19 @@ function vvStartPerfScan() {
     vvScanPerf();
     try {
         if (window.PerformanceObserver) {
-            var po = new PerformanceObserver(function () { vvSchedulePerf(250); });
+            var po = new PerformanceObserver(function () {
+                // 播放中不排扫描任务；脏标记照记，恢复后下一次扫描才会重新取 entries，
+                // 否则挂起期间到达的资源会被这份缓存永远漏掉。
+                if (vvSniffSuspended()) { vvPerfDirty = true; return; }
+                vvPerfDirty = true;
+                vvSchedulePerf(250);
+            });
             po.observe({ entryTypes: ['resource'] });
             VV._perfObs = po;
         }
     } catch (e) {}
     // 兼容不支持 PerformanceObserver 的旧 WebView；覆盖首屏和懒加载资源
     [400, 1600, 4000, 8000].forEach(function (ms) {
-        setTimeout(vvScanPerf, ms);
+        setTimeout(function () { vvPerfDirty = true; vvScanPerf(); }, ms);
     });
 }

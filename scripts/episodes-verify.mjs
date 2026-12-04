@@ -249,22 +249,51 @@ try {
     ok('点直链直接换源', /\/e2e\/ep2\.mp4$/.test(media.activeUrl), media.activeUrl);
     ok('换源后标题带集数', /第 2 集/.test(media.title), media.title);
 
-    // ---- 连播下一集优先查选集表（随机 ID 剧集页的唯一可靠来源）----
-    // 换源后的播放器在开 +1400ms 会跑一次 vvFindNext。注意此刻套件前面已把 hash
-    // 切到 #ep=5（点第 5 集的断言），页面组当前集 = 5，下一集跳页地址应是 #ep=6。
+    // ---- 连播下一集优先查选集表，媒体直链先于页面跳页 ----
+    // 换源后的播放器在开 +1400ms 会跑一次 vvFindNext。此刻 VV._curEp = 2（刚才点的是
+    // 嗅探直链第 2 集），媒体组有 1..3，所以下一集应是 ep3.mp4 原地换源；
+    // 即使 hash 还停在 #ep=5、页面组能给出 #ep=6，也不该优先走那条慢路。
     await sleep(1700);
     const next1 = await page.evaluate(() => {
         const A = window.__vv.VV.active || {};
         const b = document.getElementById('vv-next-btn');
-        const cur = window.__vv.epScan(true).current.page;
+        const cur = window.__vv.epScan(true).current;
         return { nextPage: A.nextPage || '', nextItem: A.nextItem ? A.nextItem.url : '', btn: b ? b.style.display : 'absent', cur: cur };
     });
-    ok('连播查选集表：本页剧集 → 记下一集跳页地址',
-        /\/e2e\/episodes\.html[^#]*#ep=(\d+)$/.test(next1.nextPage) &&
-            parseInt(next1.nextPage.split('#ep=')[1], 10) === next1.cur + 1,
-        'cur=' + next1.cur + ' → ' + next1.nextPage);
-    ok('选集表命中后不再走媒体 bump', next1.nextItem === '', next1.nextItem);
+    ok('连播查选集表：嗅探分集优先 → 记下一集直链', /\/e2e\/ep3\.mp4$/.test(next1.nextItem), JSON.stringify(next1));
+    ok('媒体直链命中后不再记跳页地址', next1.nextPage === '', next1.nextPage);
     ok('「下一集」按钮点亮', next1.btn === '' || next1.btn === undefined, String(next1.btn));
+
+    // 页面组是唯一可靠来源时仍要记跳页地址：把当前片源换成媒体组里没有的地址，
+    // 只让 hash + 标题认出第 5 集。测完把 URL / 标题 / active / _curEp 全部还原。
+    const pageOnly = await page.evaluate(() => {
+        const V = window.__vv.VV, A = V.active;
+        const old = { url: location.href, title: document.title,
+            itemUrl: A && A.item ? A.item.url : '', activeUrl: A ? A.url : '', curEp: V._curEp };
+        let out;
+        try {
+            history.replaceState(null, '', old.url.replace(/#ep=\d+$/, '#ep=5'));
+            document.title = '第 5 集 · 选集测试台';
+            if (A) { A.item.url = location.origin + '/e2e/unknown.mp4'; A.url = A.item.url; }
+            V._curEp = null;
+            try { window.__vv.disarmWatchdog(); } catch (e0) {}
+            window.__vv.epScan(true);
+            window.__vv.findNext();
+            const a = V.active || {};
+            out = { nextPage: a.nextPage || '', nextItem: a.nextItem ? a.nextItem.url : '',
+                cur: window.__vv.epScan(false).current.page };
+        } finally {
+            history.replaceState(null, '', old.url);
+            document.title = old.title;
+            if (A) { A.item.url = old.itemUrl; A.url = old.activeUrl; }
+            V._curEp = old.curEp;
+            try { window.__vv.epScan(true); } catch (e1) {}
+        }
+        return out;
+    });
+    ok('只有页面组认出当前集：仍记下一集跳页地址',
+        /\/e2e\/episodes\.html[^#]*#ep=6$/.test(pageOnly.nextPage) && pageOnly.nextItem === '',
+        JSON.stringify(pageOnly));
 
     // 随机 ID 页（URL 无集号）退化为嗅探分集组：当前媒体 = ep2 → 直接换源到 ep3。
     // URL 加无关 query、换掉 #ep 锚点、标题去掉集号——三处都能让页面组认出当前集
