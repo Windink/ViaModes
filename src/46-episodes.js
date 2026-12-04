@@ -192,11 +192,28 @@ function vvEpCollectEls() {
 // 媒体直链的集号只从「文件名主干」最后一段数字里取，不能用 vvNumInfo：
 // 后者取的是 URL 里最后一个数字，对 ep1.mp4 / ep2.mp4 一律读成 4（扩展名 mp4），
 // 三条不同集会被去重成一条，选集组直接消失。
+// 文件名里没有数字时（?ep=3 / ?num=3 这类把集号放在查询串里的站点），只认明确叫
+// 集号的那几个键；再认不出来就返回 null —— **绝不能按到达顺序编号**：嗅探是异步的，
+// 到达顺序和集号毫无关系，编出来的「下一集」是随机的一条。
 function vvEpMediaNum(u) {
-    var s = String(u || '').split('#')[0].split('?')[0];
-    var file = s.slice(s.lastIndexOf('/') + 1).replace(/\.[a-z0-9]{2,5}$/i, '');
+    var s = String(u || '').split('#')[0];
+    var path = s.split('?')[0];
+    var file = path.slice(path.lastIndexOf('/') + 1).replace(/\.[a-z0-9]{2,5}$/i, '');
     var last = null, m, rx = /\d+/g;
     while ((m = rx.exec(file)) !== null) last = m[0];
+    if (last === null) {
+        var q = s.indexOf('?');
+        if (q >= 0) {
+            var parts = s.slice(q + 1).split('&');
+            for (var i = 0; i < parts.length && i < 12; i++) {
+                var kv = parts[i].split('=');
+                if (!/^(?:ep|eps|episode|num|play|ji|p)$/i.test(kv[0] || '')) continue;
+                var v = kv[1] || '';
+                try { v = decodeURIComponent(v); } catch (e) {}
+                if (/^\d{1,3}$/.test(v)) { last = v; break; }
+            }
+        }
+    }
     if (last === null) return null;
     var n = parseInt(last, 10);
     return (n >= 0 && n <= 999) ? n : null;
@@ -222,8 +239,9 @@ function vvEpCollectMedia() {
         var seen = {}, list = [];
         for (var k = 0; k < arr.length; k++) {
             var num = vvEpMediaNum(arr[k].url);
-            if (num === null) num = k + 1;
-            if (num < 0 || num > 999 || seen[num]) continue;
+            // 认不出集号就整条不收。以前这里退回「k + 1」（到达顺序），嗅探是异步的，
+            // 排出来的集号和真实集号无关，「下一集」会指到随机一条上。
+            if (num === null || num < 0 || num > 999 || seen[num]) continue;
             seen[num] = 1;
             list.push({ kind: 'media', num: num, label: String(num), item: arr[k], href: arr[k].url });
         }
@@ -490,6 +508,11 @@ function vvEpisodesOpen() {
 
 // 原地切集：站点用 JS 切集（点一下元素），或只换 URL 锚点（hashchange）。
 // 两者都不会整页刷新，只能靠重新嗅探拿到新一集的视频地址。
+//
+// 播放态下嗅探默认是挂起的（见 10-sniffer.js），这里必须开一个窗口并分几轮重扫：
+// 站点换片有快有慢——有的 300ms 就换好，有的要等它自己的播放器重建完才发请求。
+// 以前只等 1.5s 扫一次，且 MO / 资源计时在播放态全停，XHR 拉出来的 m3u8 根本扫不到，
+// 真机表现就是「页面没吐出新的视频地址」。
 function vvEpGoElement(ep, hashUrl) {
     var before = [];
     for (var i = 0; i < VV.items.length; i++) before.push(VV.items[i].url);
@@ -500,10 +523,11 @@ function vvEpGoElement(ep, hashUrl) {
         try { if (ep.el) ep.el.click(); } catch (e2) {}
     }
     vvToast('已切到第 ' + ep.num + ' 集，正在找新的视频地址…', true);
-    setTimeout(function () {
+    try { vvSniffBoost(true); } catch (eB) {}
+    var tries = 0;
+    var timer = setInterval(function () {
+        tries++;
         try { vvScanDOM(); vvScanPerf(); } catch (e1) {}
-        // 没跳页的话，这条续播标记不能留着，否则下次刷新页面会莫名自动播
-        try { vvDel('autoNextLast'); } catch (e2) {}
         var cand = null;
         for (var j = 0; j < VV.items.length; j++) {
             var it = VV.items[j];
@@ -512,11 +536,16 @@ function vvEpGoElement(ep, hashUrl) {
             if (before.indexOf(it.url) >= 0) continue;
             cand = it; break;
         }
+        if (!cand && tries < 4) return;      // 再等一轮（合计约 3.6s）
+        try { clearInterval(timer); } catch (eT) {}
+        try { vvSniffBoost(false); } catch (eB2) {}
+        // 没跳页的话，这条续播标记不能留着，否则下次刷新页面会莫名自动播
+        try { vvDel('autoNextLast'); } catch (e2) {}
         if (!cand) { vvToast('页面没吐出新的视频地址，可点「刷新」再扫一次', true); return; }
         // 集号跟着 openPlayer 一起带过去：标题栏和选集高亮都靠它，
         // 这里再单独 vvSetTitle 会把 vvPageTitle 的转义再过一遍
         try { openPlayer(cand, { epNum: ep.num }); } catch (e3) {}
-    }, 1500);
+    }, 900);
 }
 
 function vvEpGo(ep) {

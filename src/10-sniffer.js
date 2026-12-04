@@ -239,10 +239,26 @@ var vvMoQueue = [];
 var VV_MO_MAX = 320;
 var VV_MO_BUDGET = 8;      // 每批最多占用主线程 8ms，超了就排下一批
 
+// 播放中默认挂起嗅探（把 CPU 让给解码），但「原地换集」必须破例：
+// 站点 JS 换片之后，新地址是它在播放态下才吐出来的，此时 MutationObserver /
+// 资源计时 / drain 三条路全被挂起，等于永远等不到新片源——用户看到的就是
+// 「页面没吐出新的视频地址」。vvEpGoElement 会开一个几秒的窗口，窗口内照常扫描，
+// 窗口一过立刻恢复挂起。
+var VV_SNIFF_BOOST_MS = 6000;
+
+function vvSniffBoost(on) {
+    VV._sniffBoostUntil = on ? Date.now() + VV_SNIFF_BOOST_MS : 0;
+}
+
+function vvSniffSuspended() {
+    if (!VV.playerActive) return false;
+    return !(VV._sniffBoostUntil && Date.now() < VV._sniffBoostUntil);
+}
+
 function vvDrainMoQueue() {
     VV._moTimer = null;
     // 播放中不再扫描新增节点，把 CPU 让给视频解码；关闭播放器时会全页补扫一次
-    if (VV.playerActive) { vvMoQueue = []; return; }
+    if (vvSniffSuspended()) { vvMoQueue = []; return; }
     var q = vvMoQueue;
     vvMoQueue = [];
     var n = Math.min(q.length, 120);
@@ -264,7 +280,7 @@ function vvDrainMoQueue() {
 
 if (window.MutationObserver) {
     var vvMO = new MutationObserver(function (muts) {
-        if (VV.playerActive) return; // 播放中挂起节点嗅探
+        if (vvSniffSuspended()) return; // 播放中挂起节点嗅探（原地换集的窗口内除外）
         for (var i = 0; i < muts.length; i++) {
             var m = muts[i];
             if (m.type === 'attributes') {
@@ -326,7 +342,7 @@ var vvPerfTimer = null;
 function vvScanPerf(limit) {
     try {
         if (VV.cfg.siteOff || !VV.cfg.enabled) return 0;
-        if (VV.playerActive) return 0; // 播放中挂起资源计时扫描
+        if (vvSniffSuspended()) return 0; // 播放中挂起资源计时扫描（原地换集的窗口内除外）
         var perf = window.performance || (typeof performance !== 'undefined' ? performance : null);
         if (!perf || typeof perf.getEntriesByType !== 'function') return 0;
         var entries = perf.getEntriesByType('resource');

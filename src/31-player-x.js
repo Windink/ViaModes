@@ -612,6 +612,17 @@ function vvProbeUrl(url, isHls, cb) {
 function vvFindNext() {
     try {
         if (!VV.active) return;
+        // 每次重算都从「没有下一集」开始：按钮是全局单例，VV.active 也是换源时新建的，
+        // 但上一次 vvShowNext(true) 留下的显示状态不会自己消失。不先清掉的话，
+        // 换到最后一集时按钮还挂着，点了只会弹「没有检测到下一集」。
+        VV.active.nextItem = null;
+        VV.active.nextPage = null;
+        VV.active.nextEp = null;
+        vvShowNext(false);
+        // 异步探测（vvProbeUrl 最长 9s）可能比下一次换源还晚回来。
+        // 不带令牌的话，旧那一集的探测结果会写进新一集的 VV.active，
+        // 用户点「下一集」播出来的是上一集之后的集 —— 表现就是「下一集显示错误」。
+        var run = (VV._nextRun = (VV._nextRun || 0) + 1);
         // 选集表优先：随机 ID 剧集页每集地址没有集号，下面的「媒体数字 +1」「页面链接 ±1」
         // 都认不出下一集；选集网格本来就能把这一页的集列出来，表里「当前集 + 1」才是
         // 唯一可靠来源。本页剧集 → 只记 nextPage（点「下一集」时由 vvNextFromPage 取回
@@ -637,9 +648,20 @@ function vvFindNext() {
                 epList = eps.media; epCur = eps.current.media;
             }
             if (epList) {
+                // 首选「当前集 + 1」；选集表缺号时（第 3 集被下架、只有 1/2/4/5）
+                // 退一步取「比当前集大的最小集号」，那才是用户想接着看的那一集。
+                // 认不出当前集（epCur < 0）时不猜，否则会跳到第 1 集。
+                var nxEp = null;
                 for (var ei = 0; ei < epList.length; ei++) {
-                    if (epList[ei].num !== epCur + 1) continue;
-                    var nxEp = epList[ei];
+                    if (epList[ei].num === epCur + 1) { nxEp = epList[ei]; break; }
+                }
+                if (!nxEp && epCur >= 0) {
+                    for (var ej = 0; ej < epList.length; ej++) {
+                        var n2 = epList[ej].num;
+                        if (n2 > epCur && (!nxEp || n2 < nxEp.num)) nxEp = epList[ej];
+                    }
+                }
+                if (nxEp) {
                     if (nxEp.kind === 'page' && nxEp.href) {
                         VV.active.nextPage = nxEp.href;
                         VV.active.nextEp = nxEp;
@@ -648,6 +670,13 @@ function vvFindNext() {
                     }
                     if (nxEp.kind === 'media' && nxEp.item) {
                         VV.active.nextItem = { url: nxEp.item.url, type: nxEp.item.type, name: nxEp.item.name };
+                        VV.active.nextEp = nxEp;
+                        vvShowNext(true);
+                        return;
+                    }
+                    // 站点用 JS 原地切集、没有可跳地址的元素：按钮照常显示，
+                    // 点下去由 vvGoNext 替用户点那个元素再重新嗅探（见 vvNextFromPage 第 2 条）
+                    if (nxEp.kind === 'el') {
                         VV.active.nextEp = nxEp;
                         vvShowNext(true);
                         return;
@@ -692,10 +721,15 @@ function vvFindNext() {
             return;
         }
         vvProbeUrl(cand.url, VV.active.item.type === 'HLS', function (ok) {
-            if (ok && VV.active) {
+            if (run !== VV._nextRun || !VV.active) return;   // 换过集了，这次结果作废
+            if (ok) {
                 VV.active.nextItem = { url: cand.url, type: VV.active.item.type, name: VV.active.item.name };
                 VV.active.nextEp = { kind: 'media', num: cand.num, label: '', href: cand.url };
                 vvShowNext(true);
+            } else {
+                // 探测失败：按钮必须收起来。开头已经收过一次，但探测是异步的，
+                // 这期间若用户又换了一次源，vvFindNext 可能已经重跑过并显示了按钮
+                try { if (!VV.active.nextItem && !VV.active.nextPage) vvShowNext(false); } catch (eP) {}
             }
         });
     } catch (e) {}
@@ -733,6 +767,12 @@ function vvGoNext() {
             return;
         }
         if (VV.active.nextPage) { vvNextFromPage(VV.active.nextPage, ep); return; }
+        // 站点用 JS 原地切集、元素上没有可跳地址：替用户点一下再重新嗅探
+        if (ep && ep.kind === 'el') {
+            if (vvEpElAlive(ep.el)) { vvEpGoElement(ep, null); return; }
+            vvToast('下一集的按钮已失效，可在「选集」里换集', true);
+            return;
+        }
         vvToast('没有检测到下一集');
     } catch (e) {}
 }
@@ -935,6 +975,12 @@ function vvEpTitleText(num, title) {
     if (/^(?:第\s*)?\d{1,4}\s*(?:集|话|話|期|回)$/.test(t)) t = '';
     if (!(num >= 0)) {
         return t || vvRawPageTitle();
+    }
+    if (!t) {
+        // 直链换源（nextItem）拿不到新一集的页面标题。这时若直接只写「第 N 集」，
+        // 标题栏会从「剧名 第2集」突然变成光秃秃的「第 6 集」，看着像点错了集。
+        // 退回当前页面标题，并把里面属于旧那一集的集号剥掉。
+        t = vvRawPageTitle().replace(/第\s*\d{1,4}\s*(?:集|话|話|期|回)/g, ' ');
     }
     // 页面标题通常也带「第N集」（"剧名 第2集 - 站点"），留着会和前缀重复
     if (t) {

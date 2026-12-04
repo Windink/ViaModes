@@ -88,6 +88,9 @@ function openPlayer(item, opts) {
     try { vvUpdateSpeedChip(); } catch (eChip) {}
     vvHideSheet();
     VV._endHandled = false;
+    // 「下一集」按钮必须先收起来：它是全局单例，上一集留下的显示状态不会自己消失。
+    // vvFindNext 要 1.4s 后才算完，这期间按钮若还挂着，用户点下去只会拿到上一集的地址。
+    try { vvShowNext(false); } catch (eSN) {}
     vvShowLoading(item.type === 'HLS' ? 'm3u8 加载中…' : '加载视频…');
     vvLoadMedia(item);
     vvArmFrameWatch();
@@ -1370,8 +1373,13 @@ function vvHlsConfig() {
         enableWorker: true,
         lowLatencyMode: false,
         // 媒体分片走 OPFS 缓存 loader（13-opfs.js）：命中缓存的分片不发网络请求。
-        // 只接 fragment（清单/加密 key 走默认 loader），缓存失败自动回落网络加载。
+        // 只接 fragment（清单/加密 key 走 pLoader / loader），缓存失败自动回落网络加载。
         fLoader: vvOpfsFragLoader,
+        // 清单（主清单 / 子清单 / 音轨字幕清单）与加密 key 走带 GM 兜底的 loader：
+        // 默认 XHR 先试，被 CORS / 防盗链挡掉再用 GM_xmlhttpRequest 重试一次。
+        // 少数站点「页面里能播、插件里一直转圈」就是卡在这一步。
+        pLoader: vvGmFallbackLoader,
+        loader: vvGmFallbackLoader,
         // 不按播放器 DOM 尺寸封顶：手机 WebView 里播放器常被 CSS 缩到 360×203，
         // 按它封顶会把 720P/1080P 档直接排除，且网页铺满 / 系统全屏后尺寸还会变。
         capLevelToPlayerSize: false,

@@ -5,11 +5,16 @@
 // 设计要点：
 // - 只缓存媒体分片（fLoader 只接 fragment 加载），清单每次照常拉——直播轮换、
 //   防盗链地址轮换、码率表变更都不受缓存干扰。
-// - key = host + path（刻意去 query：分片 URL 的 query 常是一次性 token，
-//   留着它缓存永远命不中）；byte-range 分片（fMP4 常见的 EXT-X-BYTERANGE）
-//   再拼上 range 区间，同一个 m4s 文件的不同段各存各的。
+// - key = host + path + 「决定内容的 query 参数」（刻意丢掉一次性 token / 签名 /
+//   时间戳：分片 URL 的 query 常带这些，留着它们缓存永远命不中）；byte-range 分片
+//   （fMP4 常见的 EXT-X-BYTERANGE）再拼上 range 区间，同一个 m4s 文件的不同段各存各的。
 //   注意不能用 vvVideoKey（那是续播进度的语义归并 key，会把整个视频的所有
-//   分片归并成一个 key）。假设同一 host+path 的分片内容不变（token 只在 query）。
+//   分片归并成一个 key）。
+//   **整条 query 全丢掉是错的**（v1.0.3 及以前就是这么写的）：那等于假设「同一
+//   host+path 的分片内容永远不变」。CDN 复用同一路径、只换 query 里的集号 / 资源 id
+//   时，换集会命中上一集的分片——轻则「下一集播出来还是上一集」，重则分片序列对不上
+//   直接解码失败。现在只丢「看起来是一次性凭证」的参数，其余原样进 key：
+//   宁可少命中，也不能把错的内容喂给播放器。
 // - AES-128/SAMPLE-AES 加密流照样缓存：loader 拿到的本来就是密文分片，
 //   hls.js 命中后照常解密，key 请求走 manifest loader 不受影响。
 // - 写缓存 fire-and-forget：绝不阻塞播放链路，写失败静默（配额满了就走驱逐）。
@@ -46,11 +51,41 @@ function vvOpfsHash(str) {
     return h.toString(36) + '_' + str.length.toString(36);
 }
 
+// 哪些 query 参数是「一次性凭证」：token / 签名 / 时间戳 / 会话。
+// 只按名字判会漏掉生僻命名，所以再加一层按值判（长串、十六进制签名、秒/毫秒时间戳）。
+// 判错方向只有一种代价：多留一个参数 → 缓存少命中（安全）；
+// 反过来（把决定内容的参数丢掉）会让两段不同内容共用一个 key —— 那才是事故。
+var VV_OPFS_VOLATILE_KEY = /^(?:token|access_token|auth|authorization|sign|signature|sig|expires?|exp|timestamp|ts|_t|_ts|_|rnd|random|nonce|md5|hmac|hash|secret|session|sid|clientip|ip|spm|from|share)$/i;
+
+function vvOpfsVolatile(name, val) {
+    if (VV_OPFS_VOLATILE_KEY.test(String(name || ''))) return true;
+    var v = String(val === undefined || val === null ? '' : val);
+    if (!v) return true;                        // 空值不带信息
+    if (v.length >= 32) return true;            // 长串基本都是 token / 签名 / 资源 hash
+    if (/^[0-9a-f]{16,}$/i.test(v)) return true; // 十六进制签名
+    if (/^\d{10,13}$/.test(v)) return true;      // 秒 / 毫秒时间戳
+    return false;
+}
+
 function vvOpfsKey(url, rangeStart, rangeEnd) {
     var k;
     try {
         var u = new URL(url);
         k = u.hostname.replace(/^www\./, '') + (u.pathname || '');
+        var search = u.search ? u.search.slice(1) : '';
+        if (search) {
+            var keep = [];
+            var parts = search.split('&');
+            for (var i = 0; i < parts.length && i < 24; i++) {
+                if (!parts[i]) continue;
+                var eq = parts[i].indexOf('=');
+                var nm = eq < 0 ? parts[i] : parts[i].slice(0, eq);
+                var vl = eq < 0 ? '' : parts[i].slice(eq + 1);
+                if (vvOpfsVolatile(nm, vl)) continue;
+                keep.push(nm + '=' + vl);
+            }
+            if (keep.length) k += '?' + keep.sort().join('&');
+        }
     } catch (e) {
         k = String(url || '').split('?')[0].slice(0, 200);
     }
@@ -254,13 +289,175 @@ function vvOpfsClear() {
     return Promise.all(kills).then(function () { return { n: n, bytes: bytes }; });
 }
 
+// ---- GM 兜底 loader ----
+// 少数站点的 m3u8 清单 / 加密 key 带防盗链或跨域：页面里能播（站点自己的播放器走自家
+// 后端或带 Referer 的请求），插件里 hls.js 默认的 XHR 会被 CORS 挡掉，表现就是
+// 「一直转圈 / 一直显示 m3u8 加载中」。Via 的 GM_xmlhttpRequest 不受 CORS 限制、还能
+// 显式带 Referer，正好补这个缺口。
+//
+// 做法刻意保守：**先照旧、失败再兜底**。第一次仍走 hls.js 默认 loader（绝大多数站点
+// 行为完全不变），只有它把自身重试用完、最终 onError / onTimeout 时，才用 GM 通道再试
+// 一次；没有脚本管理器（GM_xmlhttpRequest 不存在）或 GM 也失败，就原样把错误交回去。
+//
+// hls.js 1.x 的 loader 回调签名（与 vendor 一致，别照着旧文档写）：
+//   onSuccess(response, stats, context, networkDetails)   response = {url, data, code}
+//   onError(error, context, networkDetails, stats)
+//   onTimeout(stats, context, networkDetails) / onAbort(stats, context, networkDetails)
+//   onProgress(stats, context, data, networkDetails)
+var vvHlsBaseLoader = null;   // hls.js 默认 loader 构造器（vvOpfsSetInner 记下）
+
+function vvGmFallbackLoader(cfg) {
+    this._cfg = cfg;
+    this._i = null;
+    this._gm = null;
+    this._dead = false;
+    this.stats = {
+        aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0, bwEstimate: 0,
+        loading: { start: 0, first: 0, end: 0 }, parsing: { start: 0, end: 0 }, buffering: { start: 0, first: 0, end: 0 }
+    };
+}
+
+vvGmFallbackLoader.prototype._sync = function (stats) {
+    if (!stats || this._dead) return;
+    try {
+        this.stats.aborted = !!stats.aborted;
+        this.stats.loaded = stats.loaded || 0;
+        this.stats.total = stats.total || 0;
+        this.stats.retry = stats.retry || 0;
+        this.stats.bwEstimate = stats.bwEstimate || 0;
+        this.stats.loading = stats.loading || this.stats.loading;
+        this.stats.parsing = stats.parsing || this.stats.parsing;
+        this.stats.buffering = stats.buffering || this.stats.buffering;
+    } catch (e) {}
+};
+
+vvGmFallbackLoader.prototype.load = function (context, lcfg, callbacks) {
+    var self = this;
+    // base loader 一次实例只能 load 一次（vendor 里会 throw "Loader can only be used once"），
+    // 所以每次 load 都新建一个内层实例
+    if (!self._i && vvHlsBaseLoader) {
+        try { self._i = new vvHlsBaseLoader(self._cfg); } catch (e) { self._i = null; }
+    }
+    if (!self._i) { self._gmLoad(context, lcfg, callbacks, null); return; }
+    try {
+        self._i.load(context, lcfg, {
+            onSuccess: function (resp, stats, ctx, nd) {
+                self._sync(stats);
+                if (callbacks.onSuccess) callbacks.onSuccess(resp, self.stats, ctx, nd);
+            },
+            onError: function (err, ctx, nd, stats) {
+                self._sync(stats);
+                if (self._dead || self.stats.aborted) {
+                    if (callbacks.onError) callbacks.onError(err, ctx, nd, self.stats);
+                    return;
+                }
+                self._gmLoad(context, lcfg, callbacks, err);
+            },
+            onTimeout: function (stats, ctx, nd) {
+                self._sync(stats);
+                if (self._dead || self.stats.aborted) {
+                    if (callbacks.onTimeout) callbacks.onTimeout(self.stats, ctx, nd);
+                    return;
+                }
+                self._gmLoad(context, lcfg, callbacks, null);
+            },
+            onAbort: function (stats, ctx, nd) {
+                self._sync(stats);
+                if (callbacks.onAbort) callbacks.onAbort(self.stats, ctx, nd);
+            },
+            onProgress: function (stats, ctx, data, nd) {
+                self._sync(stats);
+                if (callbacks.onProgress) callbacks.onProgress(self.stats, ctx, data, nd);
+            }
+        });
+    } catch (eL) {
+        // 内层 loader 直接抛（例如配置不合法）也照样走兜底，别把整条加载链打断
+        self._i = null;
+        self._gmLoad(context, lcfg, callbacks, null);
+    }
+};
+
+vvGmFallbackLoader.prototype._gmLoad = function (context, lcfg, callbacks, prevErr) {
+    var self = this;
+    function fail() {
+        if (self._dead) return;
+        if (prevErr && callbacks.onError) { callbacks.onError(prevErr, context, null, self.stats); return; }
+        if (!prevErr && callbacks.onTimeout) { callbacks.onTimeout(self.stats, context, null); return; }
+        if (callbacks.onError) callbacks.onError({ code: 0, text: 'gm-fallback-failed' }, context, null, self.stats);
+    }
+    if (typeof GM_xmlhttpRequest !== 'function' || !context || !context.url) { fail(); return; }
+    var rt = context.responseType;
+    // 'json'（content-steering 清单）不兜底：GM 通道拿不到可靠的已解析对象，乱喂会污染解析器
+    if (rt && rt !== 'text' && rt !== 'arraybuffer') { fail(); return; }
+    var headers = {};
+    try {
+        if (context.headers && typeof context.headers === 'object') {
+            for (var hk in context.headers) {
+                if (Object.prototype.hasOwnProperty.call(context.headers, hk)) headers[hk] = context.headers[hk];
+            }
+        }
+    } catch (eH) {}
+    if (!headers.Referer && !headers.referer) headers.Referer = location.href;
+    if (context.rangeEnd > 0) headers.Range = 'bytes=' + (context.rangeStart || 0) + '-' + (context.rangeEnd - 1);
+    var isBin = rt === 'arraybuffer';
+    var t0 = Date.now();
+    self.stats.loading = { start: t0, first: 0, end: 0 };
+    var opt = {
+        method: 'GET',
+        url: context.url,
+        headers: headers,
+        timeout: 20000,
+        onload: function (r) {
+            self._gm = null;
+            if (self._dead || self.stats.aborted) return;
+            var st = r && r.status;
+            // 与 hls.js 默认 loader 保持一致：只认 2xx
+            if (!(st >= 200 && st < 300)) { fail(); return; }
+            var data = isBin ? r.response : (r.responseText !== undefined ? r.responseText : r.response);
+            if (isBin ? !(data && data.byteLength) : (typeof data !== 'string')) { fail(); return; }
+            var t1 = Date.now() <= t0 ? t0 + 1 : Date.now();
+            var len = isBin ? data.byteLength : data.length;
+            self.stats.loaded = self.stats.total = len;
+            self.stats.loading = { start: t0, first: t0, end: t1 };
+            self.stats.bwEstimate = Math.round(8000 * len / (t1 - t0));
+            try {
+                callbacks.onSuccess({ url: (r && r.finalUrl) || context.url, data: data, code: st }, self.stats, context, null);
+            } catch (eS) {}
+        },
+        onerror: function () { self._gm = null; fail(); },
+        ontimeout: function () { self._gm = null; fail(); },
+        onabort: function () { self._gm = null; }
+    };
+    if (isBin) opt.responseType = 'arraybuffer';
+    try { self._gm = GM_xmlhttpRequest(opt); } catch (eG) { self._gm = null; fail(); }
+};
+
+vvGmFallbackLoader.prototype.abort = function () {
+    this.stats.aborted = true;
+    if (this._i) { try { this._i.abort(); } catch (e) {} }
+    if (this._gm) { try { this._gm.abort(); } catch (e2) {} this._gm = null; }
+};
+
+vvGmFallbackLoader.prototype.destroy = function () {
+    this._dead = true;
+    if (this._i) { try { this._i.destroy(); } catch (e) {} }
+    if (this._gm) { try { this._gm.abort(); } catch (e2) {} this._gm = null; }
+};
+
 // ---- hls.js fragment loader 包装 ----
 // 接口对齐 hls.js 1.7：实例必须有 stats（frag.stats 直接引用 loader 实例的 stats），
 // load(context, config, callbacks)，abort()/destroy()。命中缓存时手工构造 stats
 // （loading.start=first=end=命中时刻），回调走 setTimeout 异步化，保持与网络加载
 // 相同的事件顺序（FRAG_LOADED 等看门狗字段照常翻转）。
 function vvOpfsSetInner(hlsCtor) {
-    try { vvOpfs._inner = hlsCtor && hlsCtor.DefaultConfig && hlsCtor.DefaultConfig.loader; } catch (e) {}
+    try {
+        var base = hlsCtor && hlsCtor.DefaultConfig && hlsCtor.DefaultConfig.loader;
+        if (!base) return;
+        vvHlsBaseLoader = base;
+        // 分片未命中缓存时也要能走 GM 兜底（防盗链站点的分片同样会被 CORS 挡掉），
+        // 所以内层不再是裸 XHR，而是带兜底的 wrapper
+        vvOpfs._inner = vvGmFallbackLoader;
+    } catch (e) {}
 }
 
 function vvOpfsFragLoader(cfg) {
@@ -323,7 +520,10 @@ vvOpfsFragLoader.prototype.load = function (context, lcfg, callbacks) {
                     } catch (eP) {}
                     if (callbacks.onSuccess) callbacks.onSuccess(resp, stats, ctx, nd);
                 },
-                onError: function (err, stats, ctx, nd) { self._syncStats(stats); if (callbacks.onError) callbacks.onError(err, stats, ctx, nd); },
+                // hls.js 1.x 的签名是 (error, context, networkDetails, stats)，
+                // 写成 (err, stats, ctx, nd) 会把 context 当 stats 同步，错误后诊断里的
+                // 下载速率 / 字节数会被清成 0
+                onError: function (err, ctx, nd, stats) { self._syncStats(stats); if (callbacks.onError) callbacks.onError(err, ctx, nd, stats); },
                 onTimeout: function (stats, ctx, nd) { self._syncStats(stats); if (callbacks.onTimeout) callbacks.onTimeout(stats, ctx, nd); },
                 onAbort: function (stats, ctx, nd) { self._syncStats(stats); if (callbacks.onAbort) callbacks.onAbort(stats, ctx, nd); },
                 onProgress: function (stats, ctx, nd) { if (stats) self._syncStats(stats); if (callbacks.onProgress) callbacks.onProgress(stats, ctx, nd); }
